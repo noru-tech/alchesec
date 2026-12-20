@@ -14,7 +14,7 @@
 - `alchesec [path]` / `alchesec scan [path]` — Static TS AST + `.alchemy/state/` scan (`--deep`, `--compliance`, `--fix`, `--fix-dry-run`, `--preset default|strict|soc2|iso27001`, `--format pretty|sarif|json|markdown|noru`, `--fail-on critical|high|medium|low`, `--stage prod|staging|dev`)
 - `alchesec diff [--base origin/main]` — Blast-radius, destructive stateful changes, and binding privilege escalation diff
 - `alchemy plan | alchesec analyze-plan` — Parse `alchemy plan` stdout for destructive stateful changes
-- `alchesec rules [rule-id]` — List all 46 rules or inspect one rule with SOC 2 / ISO 27001 / CWE metadata
+- `alchesec rules [rule-id]` — List all 50 rules or inspect one rule with SOC 2 / ISO 27001 / CWE metadata
 - `alchesec init` — Generate `alchesec.config.ts`
 - `alchesec mcp` — Start stdio JSON-RPC 2.0 MCP server exposing `scan_alchemy_project`, `analyze_alchemy_snippet`, `explain_rule`, `suggest_hardening_fix`, `check_compliance_posture`
 

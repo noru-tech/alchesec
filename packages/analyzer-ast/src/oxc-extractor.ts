@@ -21,6 +21,11 @@ const SKIP_DIRS = new Set([
   ".turbo",
   ".alchemy",
   "coverage",
+  "test",
+  "tests",
+  "__tests__",
+  "fixtures",
+  "__fixtures__",
 ]);
 
 export function discoverTypeScriptFiles(rootDir: string): string[] {

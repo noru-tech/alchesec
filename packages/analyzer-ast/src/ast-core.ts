@@ -660,6 +660,21 @@ export function extractFileToGraphWithParser(
       }
     }
 
+    // Detect Alchemy v2 `.pipe(..., retain())` / `.pipe(Alchemy.retain())` chained onto resource constructor
+    if (
+      typeof n.end === "number" &&
+      !properties.removalPolicy &&
+      /^\s*\.pipe\s*\([^;{}]{0,200}\b(?:Alchemy\.|RemovalPolicy\.)?retain\s*\(/.test(
+        source.slice(n.end, n.end + 240),
+      )
+    ) {
+      properties.removalPolicy = {
+        kind: "literal",
+        value: "retain",
+        raw: "retain()",
+      };
+    }
+
     const stage =
       properties.stage?.kind === "literal" && typeof properties.stage.value === "string"
         ? properties.stage.value

@@ -14,7 +14,7 @@ What `alchesec` does not do, what static analysis cannot prove, and where its ev
 - **Dynamic runtime configuration:** Properties computed dynamically at runtime (from remote APIs, complex conditionals, or external JSON files) cannot always be evaluated statically in Tier 1/Tier 2. Use `alchesec/policy` (`Alchesec.guard(...)`) for deploy-time evaluation of resolved runtime properties.
 - **Inter-procedural handler analysis:** Tier 1 (`oxc-parser`) inspects single-file handlers and constant bindings. Pass `--deep` to enable Tier 2 TypeScript Compiler API resolution for external handler files referenced via `main` / `entrypoint`. Deep cross-package dataflow through custom wrapper libraries is not yet modeled.
 - **Auth guard detection (`ALC-PATH-001`):** Detects common Cloudflare Access, JWT, session, and auth middleware identifiers. Custom internal auth helpers with non-standard names can be documented with `// alchesec-ignore ALC-PATH-001: <reason>`.
-- **Provider coverage:** v0.1.x ships 46 rules across Alchemy Core, Cloudflare, AWS, and GCP. Azure, Neon, Fly.io, and Hetzner packs are tracked in open `good first issue` tickets.
+- **Provider coverage:** v0.1.x ships 50 rules across Alchemy Core, Cloudflare, AWS, and GCP. Azure, Neon, Fly.io, and Hetzner packs are tracked in open `good first issue` tickets.
 
 ## State & Secrets Scanning
 

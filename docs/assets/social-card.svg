@@ -37,7 +37,7 @@
 
   <!-- Stat Pills -->
   <rect x="64" y="388" width="150" height="72" rx="12" fill="#141a26" stroke="#263042" stroke-width="1"/>
-  <text x="80" y="420" class="mono" font-size="21" font-weight="800" fill="#f0f6fc">46 Rules</text>
+  <text x="80" y="420" class="mono" font-size="21" font-weight="800" fill="#f0f6fc">50 Rules</text>
   <text x="80" y="444" class="sans" font-size="13" fill="#8b949e">CF · AWS · GCP</text>
 
   <rect x="226" y="388" width="142" height="72" rx="12" fill="#141a26" stroke="#263042" stroke-width="1"/>

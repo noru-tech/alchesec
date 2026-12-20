@@ -2,6 +2,20 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.1.5] - 2026-12-20
+
+### Added
+- `ALC-SEC-003`: Detects hardcoded fallback secrets in `process.env.* ?? "..."` / `||` and `Config.withDefault(...)` (exempting non-secret identifiers like `_KID` / `_KEY_ID`).
+- `ALC-SEC-004`: Flags plaintext external `http://` URLs in production Alchemy resource properties (excluding local/internal/invalid domains).
+- `ALC-STATE-005`: Proactively warns (with safe `--fix`) when an Alchemy repository's `.gitignore` does not exclude `.alchemy/`.
+- `ALC-TLS-001`: Flags disabled TLS verification (`rejectUnauthorized: false` or `sslmode=disable`) in Alchemy stacks and database connections.
+
+### Fixed
+- Recognized Alchemy v2 `.pipe(retain())` / `.pipe(Alchemy.retain())` deletion protection in `ALC-RES-001` and `CF-D1-001`.
+- Exempted AWS/OIDC IAM claim keys (`token.actions.githubusercontent.com:*`, `accounts.google.com:*`, etc.) from `ALC-SEC-001`.
+- Skipped `test/`, `tests/`, `__tests__/`, and `fixtures/` directories during automatic repo discovery so synthetic test harnesses are not flagged as production stacks.
+- Scoped `ALC-IAM-001` ReadWrite → ReadOnly narrowing to Alchemy v2 Effect bindings (avoiding false positives on Alchemy v1 Cloudflare Worker `bindings` objects).
+
 ## [0.1.4] - 2026-12-20
 
 ### Added

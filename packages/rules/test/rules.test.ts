@@ -8,10 +8,10 @@ import { ALL_RULES } from "@alchesec/rules";
 const EXAMPLES_DIR = resolve(import.meta.dir, "../../../examples");
 
 describe("Rule catalog integrity", () => {
-  test("ships 46 unique rules with compliance metadata", () => {
-    expect(ALL_RULES.length).toBe(46);
+  test("ships 50 unique rules with compliance metadata", () => {
+    expect(ALL_RULES.length).toBe(50);
     const ids = new Set(ALL_RULES.map((r) => r.id));
-    expect(ids.size).toBe(46);
+    expect(ids.size).toBe(50);
     for (const rule of ALL_RULES) {
       expect(rule.compliance.soc2?.length || rule.compliance.iso27001?.length).toBeGreaterThan(0);
     }
@@ -179,7 +179,8 @@ describe("Alchemy v1 + .alchemy/state + deep cross-file + plan diff", () => {
     expect(ids.has("ALC-STATE-001")).toBe(true);
     expect(ids.has("ALC-STATE-002")).toBe(true);
     expect(ids.has("ALC-PLAN-001")).toBe(true);
-    expect(ids.has("ALC-IAM-001")).toBe(true); // Deep cross-file worker.ts only calls UPLOADS.get()
+    // Alchemy v1 Cloudflare bindings do not support ReadOnly R2 narrowing, so ALC-IAM-001 should not false-positive
+    expect(ids.has("ALC-IAM-001")).toBe(false);
 
     // Ensure raw plaintext secret value is NEVER leaked in any finding message
     const allText = JSON.stringify(res.findings);
@@ -309,5 +310,74 @@ export const Stack = Alchemy.Stack(
     expect(ids.has("CF-WKR-002")).toBe(false);
     // Conditional dev-local / prod-remote stateStore suppresses false positive on ALC-STATE-003
     expect(ids.has("ALC-STATE-003")).toBe(false);
+  });
+
+  test("recognizes .pipe(retain()) on Alchemy v2 stateful resources and exempts OIDC claim keys in ALC-SEC-001", () => {
+    const snippet = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as AWS from "@alchemy.run/aws";
+
+export const Index = Cloudflare.D1.Database("Index", {
+  name: "prod-index",
+}).pipe(adopt(true), retain());
+
+export const Role = AWS.IAM.Role("GitHubActionsRole", {
+  assumeRolePolicy: {
+    Statement: [{
+      Effect: "Allow",
+      Principal: { Federated: "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" },
+      Condition: {
+        StringEquals: {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+        },
+      },
+    }],
+  },
+});
+`;
+    const graph = analyzeAlchemySnippet(snippet);
+    const res = evaluateRules(graph, ALL_RULES, { stage: "prod" });
+    const ids = new Set(res.activeFindings.map((f) => f.ruleId));
+
+    expect(ids.has("ALC-RES-001")).toBe(false);
+    expect(ids.has("CF-D1-001")).toBe(false);
+    expect(ids.has("ALC-SEC-001")).toBe(false);
+  });
+
+  test("detects ALC-SEC-003 fallback secrets, ALC-SEC-004 plaintext HTTP, ALC-TLS-001 disabled TLS, and ALC-STATE-005 missing .gitignore entry", () => {
+    const snippet = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Config from "effect/Config";
+
+const pw = process.env.ALCHEMY_PASSWORD ?? "hardcoded-state-password-123";
+const kid = Config.String("AUTH_ACCESS_TOKEN_KID").pipe(Config.withDefault("v1"));
+const dbTls = { ssl: { rejectUnauthorized: false } };
+
+export const Api = Cloudflare.Worker("Api", {
+  compatibilityDate: "2026-01-01",
+  observability: { enabled: true },
+  env: {
+    WEBHOOK_URL: "http://hooks.partner.io/events",
+    LOCAL_DEV: "http://localhost:3000",
+  },
+});
+`;
+    const graph = analyzeAlchemySnippet(snippet);
+    // Simulate a repo with a .gitignore missing .alchemy/
+    graph.stateContext.gitignorePath = ".gitignore";
+    graph.stateContext.alchemyDirGitIgnored = false;
+    graph.fileContents[".gitignore"] = "node_modules/\n";
+
+    const res = evaluateRules(graph, ALL_RULES, { stage: "prod" });
+    const ids = new Set(res.activeFindings.map((f) => f.ruleId));
+
+    expect(ids.has("ALC-SEC-003")).toBe(true);
+    // Non-secret KID should NOT be flagged by ALC-SEC-003
+    expect(res.activeFindings.filter((f) => f.ruleId === "ALC-SEC-003")).toHaveLength(1);
+    expect(ids.has("ALC-SEC-004")).toBe(true);
+    // localhost should NOT be flagged by ALC-SEC-004
+    expect(res.activeFindings.filter((f) => f.ruleId === "ALC-SEC-004")).toHaveLength(1);
+    expect(ids.has("ALC-TLS-001")).toBe(true);
+    expect(ids.has("ALC-STATE-005")).toBe(true);
   });
 });

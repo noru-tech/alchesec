@@ -1,9 +1,10 @@
 import {
+  createSpan,
   defineRule,
   ruleDocsUrl,
   type Finding,
   type SecurityRule,
-} from "@alchesec/core/rule";
+} from "@alchesec/core/browser";
 import {
   buildInsertPropertyFix,
   getBoolProp,
@@ -15,8 +16,21 @@ import {
 const SECRET_KEY_RE =
   /(secret|password|passwd|api[_-]?key|token|private[_-]?key|access[_-]?key|auth[_-]?token|webhook[_-]?secret|jwt|signing[_-]?key|database[_-]?url|db[_-]?url)/i;
 
+const OIDC_CLAIM_KEY_RE =
+  /(?:^|\.)(?:token\.actions\.githubusercontent\.com|accounts\.google\.com|oidc\.eks\.|cognito-identity\.amazonaws\.com)(?::[a-z_]+)?$/i;
+
 const LITERAL_SECRET_VALUE_RE =
   /^(?:AKIA[0-9A-Z]{16}|sk_(?:live|test)_[A-Za-z0-9]{16,}|gh[pous]_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|-----BEGIN .*PRIVATE KEY-----|postgres(?:ql)?:\/\/[^:\s]+:[^@\s]+@)/;
+
+const FALLBACK_SECRET_RE =
+  /(?:(?:process\.env|Bun\.env|env)\.([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_SECRET|DATABASE_URL|AUTH_KEY))\s*(?:\?\?|\|\|)\s*["'`]([^"'`\n]{6,})["'`]|Config\.(?:redacted|Redacted|string|String)\s*\(\s*["']([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_SECRET|DATABASE_URL|AUTH_KEY))["']\s*\)\.pipe\s*\([^)]{0,120}withDefault\s*\(\s*["'`]([^"'`\n]{6,})["'`])/g;
+
+const NON_SECRET_SUFFIX_RE = /(?:_KID|_KEY_ID|_PUBLIC_KEY|_HEADER|_NAME|_LABEL|_URL_BASE)$/i;
+
+const DISABLED_TLS_RE = /\brejectUnauthorized\s*:\s*false\b|\bsslmode\s*=\s*disable\b/gi;
+
+const LOCAL_OR_INTERNAL_HTTP_RE =
+  /^http:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|[^/\s]+\.(?:local|internal|invalid|localhost|test|example)(?:[:/]|$)|example\.com(?:[:/]|$))/i;
 
 const READ_ONLY_OPS = new Set([
   "get",
@@ -77,6 +91,7 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
           const matchesValue = LITERAL_SECRET_VALUE_RE.test(str);
           const matchesKey =
             SECRET_KEY_RE.test(key) &&
+            !OIDC_CLAIM_KEY_RE.test(key) &&
             !/^(example|placeholder|changeme|test|dummy|none)$/i.test(str);
           if (!matchesValue && !matchesKey) return;
 
@@ -396,7 +411,13 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
     },
     evaluate(graph) {
       const findings: Finding[] = [];
+      const resourceById = new Map(graph.resources.map((r) => [r.id, r]));
       for (const edge of graph.bindings) {
+        const srcRes = resourceById.get(edge.fromResourceId);
+        // Alchemy v1 Cloudflare Worker `bindings: { BUCKET }` has no read-only R2 binding type
+        if (srcRes?.alchemyVersion === "v1" && srcRes.provider === "cloudflare") {
+          continue;
+        }
         if (edge.grantedPrivilege !== "read-write" && edge.grantedPrivilege !== "admin") {
           continue;
         }
@@ -589,6 +610,185 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
           compliance: { soc2: ["CC7.1"], iso27001: ["A.8.8"], cwe: ["CWE-829"] },
           span: res.properties.image?.span ?? res.source,
         });
+      }
+      return findings;
+    },
+  }),
+
+  defineRule({
+    id: "ALC-SEC-003",
+    title: "Hardcoded fallback secret in env or Config.withDefault()",
+    description:
+      "Providing a hardcoded string fallback for a secret, token, or state encryption password via `??`, `||`, or `Config.withDefault()` silently weakens production security when the env var is omitted.",
+    severity: "high",
+    provider: "alchemy",
+    compliance: {
+      soc2: ["CC6.1"],
+      iso27001: ["A.8.24"],
+      cwe: ["CWE-798"],
+    },
+    vulnerableExample: `password: process.env.ALCHEMY_PASSWORD ?? "super-secret-fallback"`,
+    hardenedExample: `password: Config.redacted("ALCHEMY_PASSWORD")`,
+    evaluate(graph) {
+      const findings: Finding[] = [];
+      for (const [filePath, source] of Object.entries(graph.fileContents)) {
+        if (!/\.(ts|tsx|mts|js|mjs)$/.test(filePath)) continue;
+        FALLBACK_SECRET_RE.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = FALLBACK_SECRET_RE.exec(source)) !== null) {
+          const varName = match[1] ?? match[3] ?? "";
+          const fallbackVal = match[2] ?? match[4] ?? "";
+          if (!varName || NON_SECRET_SUFFIX_RE.test(varName)) continue;
+          if (/^(?:example|placeholder|changeme|dummy|replace-me)$/i.test(fallbackVal.trim())) {
+            continue;
+          }
+          findings.push({
+            ruleId: "ALC-SEC-003",
+            title: "Hardcoded fallback secret in env or Config.withDefault()",
+            severity: "high",
+            provider: "alchemy",
+            message: `Secret "${varName}" falls back to a hardcoded string literal in source. If the environment variable is unset in CI or production, the hardcoded credential is silently used.`,
+            remediation:
+              "Fail fast when required secrets are missing instead of falling back to a literal string in git (or gate local dev defaults strictly behind an explicit dev-only check).",
+            docsUrl: ruleDocsUrl("ALC-SEC-003"),
+            compliance: { soc2: ["CC6.1"], iso27001: ["A.8.24"], cwe: ["CWE-798"] },
+            span: createSpan(filePath, source, match.index, match.index + match[0].length),
+          });
+        }
+      }
+      return findings;
+    },
+  }),
+
+  defineRule({
+    id: "ALC-SEC-004",
+    title: "Plaintext HTTP external endpoint configured in production resource",
+    description:
+      "Using unencrypted http:// URLs for external endpoints or webhooks exposes credentials and payloads in transit.",
+    severity: "medium",
+    provider: "alchemy",
+    compliance: {
+      soc2: ["CC6.7"],
+      iso27001: ["A.8.24"],
+      cwe: ["CWE-319"],
+    },
+    vulnerableExample: `Cloudflare.Worker("Api", { env: { WEBHOOK_URL: "http://hooks.partner.io/events" } })`,
+    hardenedExample: `Cloudflare.Worker("Api", { env: { WEBHOOK_URL: "https://hooks.partner.io/events" } })`,
+    evaluate(graph, config) {
+      const findings: Finding[] = [];
+      for (const res of graph.resources) {
+        if (!isProdContext(res, graph, config)) continue;
+        walkProperties(res.properties, (key, val) => {
+          if (val.kind !== "literal" || typeof val.value !== "string") return;
+          const str = val.value.trim();
+          if (!str.startsWith("http://")) return;
+          if (LOCAL_OR_INTERNAL_HTTP_RE.test(str)) return;
+          findings.push({
+            ruleId: "ALC-SEC-004",
+            title: "Plaintext HTTP external endpoint configured in production resource",
+            severity: "medium",
+            provider: "alchemy",
+            resourceId: res.id,
+            message: `Resource "${res.id}" configures an unencrypted external HTTP URL for "${key}" (${str.slice(0, 60)}).`,
+            remediation: "Use `https://` to enforce TLS encryption in transit.",
+            docsUrl: ruleDocsUrl("ALC-SEC-004"),
+            compliance: { soc2: ["CC6.7"], iso27001: ["A.8.24"], cwe: ["CWE-319"] },
+            span: val.span ?? res.source,
+          });
+        });
+      }
+      return findings;
+    },
+  }),
+
+  defineRule({
+    id: "ALC-STATE-005",
+    title: "Alchemy repository .gitignore does not exclude .alchemy/ state directory",
+    description:
+      "Even before local state files exist, .gitignore should exclude .alchemy/ so developers cannot accidentally commit infrastructure state or encrypted keys on their first deploy.",
+    severity: "medium",
+    provider: "alchemy",
+    compliance: {
+      soc2: ["CC6.1", "CC6.7"],
+      iso27001: ["A.8.11"],
+      cwe: ["CWE-538"],
+    },
+    evaluate(graph) {
+      const ctx = graph.stateContext;
+      // Only fire proactively when .gitignore exists, Alchemy resources/stacks were found, and ALC-STATE-001 hasn't already fired
+      if (!ctx.gitignorePath || ctx.alchemyDirGitIgnored || ctx.alchemyDirExists || ctx.trackedStateFiles.length > 0) {
+        return [];
+      }
+      if (graph.resources.length === 0 && graph.stacks.length === 0) return [];
+
+      const gitignoreContent = graph.fileContents[ctx.gitignorePath];
+      const fix =
+        gitignoreContent !== undefined
+          ? {
+              description: "Add .alchemy/ to .gitignore",
+              safe: true,
+              edits: [
+                {
+                  filePath: ctx.gitignorePath,
+                  startOffset: gitignoreContent.length,
+                  endOffset: gitignoreContent.length,
+                  replacement: `${gitignoreContent.endsWith("\n") || gitignoreContent.length === 0 ? "" : "\n"}.alchemy/\n`,
+                },
+              ],
+            }
+          : undefined;
+
+      return [
+        {
+          ruleId: "ALC-STATE-005",
+          title: "Alchemy repository .gitignore does not exclude .alchemy/ state directory",
+          severity: "medium",
+          provider: "alchemy",
+          message:
+            "This repository defines Alchemy infrastructure, but `.gitignore` does not ignore `.alchemy/`. Local deploys can accidentally stage state snapshots into git.",
+          remediation: "Add `.alchemy/` to `.gitignore`.",
+          docsUrl: ruleDocsUrl("ALC-STATE-005"),
+          compliance: { soc2: ["CC6.1", "CC6.7"], iso27001: ["A.8.11"], cwe: ["CWE-538"] },
+          fix,
+        },
+      ];
+    },
+  }),
+
+  defineRule({
+    id: "ALC-TLS-001",
+    title: "TLS certificate verification disabled (rejectUnauthorized: false or sslmode=disable)",
+    description:
+      "Disabling TLS certificate validation or database SSL exposes Alchemy stacks and database migrations to man-in-the-middle interception.",
+    severity: "critical",
+    provider: "alchemy",
+    compliance: {
+      soc2: ["CC6.7"],
+      iso27001: ["A.8.24"],
+      cwe: ["CWE-295"],
+    },
+    vulnerableExample: `ssl: { rejectUnauthorized: false }`,
+    hardenedExample: `ssl: { rejectUnauthorized: true }`,
+    evaluate(graph) {
+      const findings: Finding[] = [];
+      for (const [filePath, source] of Object.entries(graph.fileContents)) {
+        if (!/\.(ts|tsx|mts|js|mjs)$/.test(filePath)) continue;
+        DISABLED_TLS_RE.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = DISABLED_TLS_RE.exec(source)) !== null) {
+          findings.push({
+            ruleId: "ALC-TLS-001",
+            title: "TLS certificate verification disabled (rejectUnauthorized: false or sslmode=disable)",
+            severity: "critical",
+            provider: "alchemy",
+            message: `Found "${match[0]}", which disables TLS certificate validation or transport encryption.`,
+            remediation:
+              "Remove `rejectUnauthorized: false` / `sslmode=disable` and verify certificates using trusted CA bundles (`sslmode=verify-full`).",
+            docsUrl: ruleDocsUrl("ALC-TLS-001"),
+            compliance: { soc2: ["CC6.7"], iso27001: ["A.8.24"], cwe: ["CWE-295"] },
+            span: createSpan(filePath, source, match.index, match.index + match[0].length),
+          });
+        }
       }
       return findings;
     },

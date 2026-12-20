@@ -219,7 +219,7 @@ export async function runCli(argv: string[]): Promise<number> {
   const opts = parseCliArgs(argv);
 
   if (opts.command === "version") {
-    process.stdout.write("alchesec 0.1.4\n");
+    process.stdout.write("alchesec 0.1.5\n");
     return 0;
   }
 
@@ -232,7 +232,7 @@ Usage:
   alchesec scan [path] [options]            Scan TS stack + .alchemy/state
   alchesec diff [path] [--base origin/main] Compute blast-radius & privilege escalation diff
   alchesec analyze-plan                     Analyze piped \`alchemy plan\` output from stdin
-  alchesec rules [rule-id]                  List all 46 rules or inspect one rule in detail
+  alchesec rules [rule-id]                  List all 50 rules or inspect one rule in detail
   alchesec init [path]                      Generate alchesec.config.ts
   alchesec mcp                              Start stdio MCP server for AI coding agents
 
