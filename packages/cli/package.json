@@ -50,6 +50,14 @@
     "oxc-parser": "^0.61.0",
     "typescript": "^5.8.0"
   },
+  "peerDependencies": {
+    "tla": ">=0.0.20"
+  },
+  "peerDependenciesMeta": {
+    "tla": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@alchesec/core": "workspace:*",
     "@alchesec/analyzer-ast": "workspace:*",

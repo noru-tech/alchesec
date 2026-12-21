@@ -20,3 +20,9 @@ What `alchesec` does not do, what static analysis cannot prove, and where its ev
 
 - **Encrypted envelopes:** Values wrapped in Alchemy's encrypted ciphertext envelope (`{"@secret": "..."}` or `ciphertext`+`iv`) are treated as encrypted and not decrypted or inspected.
 - **Zero-leak output guarantee:** Plaintext credentials detected in `.alchemy/state/*.json` are always masked before rendering in terminal output, SARIF, PR comments, JSON, or Noru evidence bundles.
+
+## Formal Verification (`alchesec verify` & TLA-ts)
+
+- **Model abstraction boundary:** `alchesec verify` synthesizes finite TLA-ts state machines (`attack-path` and `lifecycle`) from the statically extracted Alchemy `InfraGraph`. A `PROVED` result proves that the modeled security and lifecycle invariants hold across every reachable state of that abstract model — it does **not** verify arbitrary application business logic, out-of-band cloud console/WAF rules, or runtime IAM policies defined outside Alchemy.
+- **Bounded resource scope:** To keep exhaustive state-space exploration fast, the attack-path model prioritizes the top 12 security-relevant resources (public entrypoints, bound resources, stateful stores, secret holders) and the lifecycle model bounds concurrent deployments to `deployInFlight ∈ {0, 1, 2}` and up to 10 stateful resources. Any omitted resources are reported in `truncatedResourcesCount` and `assumptions`.
+- **Optional `tla` peer dependency:** `alchesec` deliberately keeps `tla` as an optional peer dependency so default `alchesec scan` installs stay fast and lightweight. `--emit-tla` works with zero extra dependencies; executing TLC requires installing `tla` (`bun add -d tla` or `npm install tla --save-dev`).

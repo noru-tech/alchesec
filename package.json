@@ -16,6 +16,7 @@
     "bench": "bun scripts/bench.ts",
     "docs:generate": "bun scripts/generate-docs.ts",
     "docs:check": "bun scripts/generate-docs.ts --check",
+    "verify:specs": "bun scripts/verify-specs.ts",
     "new-rule": "bun scripts/new-rule.ts"
   },
   "devDependencies": {
@@ -23,6 +24,7 @@
     "@alchesec/core": "workspace:*",
     "@alchesec/rules": "workspace:*",
     "@types/bun": "latest",
+    "tla": "0.0.24",
     "typescript": "^5.8.0"
   }
 }

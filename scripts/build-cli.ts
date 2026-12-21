@@ -21,7 +21,7 @@ const buildResult = await Bun.build({
   splitting: true,
   sourcemap: "linked",
   minify: false,
-  external: ["oxc-parser", "typescript"],
+  external: ["oxc-parser", "typescript", "tla"],
 });
 
 if (!buildResult.success) {

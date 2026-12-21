@@ -5,3 +5,5 @@ export * from "./config.ts";
 export * from "./suppressions.ts";
 export * from "./autofix.ts";
 export * from "./engine.ts";
+export * from "./formal.ts";
+export * from "./formal-runner.ts";

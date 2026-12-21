@@ -14,7 +14,11 @@ import {
 import {
   applyAutofixes,
   evaluateRules,
+  formatFormalVerificationMarkdown,
+  formatFormalVerificationPretty,
   loadConfig,
+  runFormalVerification,
+  type FormalVerifyMode,
   type PresetName,
   type ScanResult,
   type Severity,
@@ -32,7 +36,16 @@ import { ALL_RULES, getRuleById } from "@alchesec/rules";
 export type OutputFormat = "pretty" | "sarif" | "json" | "markdown" | "noru";
 
 export interface CliOptions {
-  command: "scan" | "diff" | "rules" | "init" | "mcp" | "analyze-plan" | "help" | "version";
+  command:
+    | "scan"
+    | "diff"
+    | "verify"
+    | "rules"
+    | "init"
+    | "mcp"
+    | "analyze-plan"
+    | "help"
+    | "version";
   target: string;
   format: OutputFormat;
   deep: boolean;
@@ -46,6 +59,9 @@ export interface CliOptions {
   outputFile?: string;
   showCompliance: boolean;
   noColor: boolean;
+  formalModel: FormalVerifyMode;
+  emitTla?: string;
+  noExec: boolean;
 }
 
 export function parseCliArgs(argv: string[]): CliOptions {
@@ -59,6 +75,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
     includeUnsafe: false,
     showCompliance: false,
     noColor: false,
+    formalModel: "all",
+    noExec: false,
   };
 
   const positionals: string[] = [];
@@ -78,7 +96,20 @@ export function parseCliArgs(argv: string[]): CliOptions {
     else if (arg === "--unsafe-fixes") opts.includeUnsafe = true;
     else if (arg === "--compliance") opts.showCompliance = true;
     else if (arg === "--no-color") opts.noColor = true;
-    else if (arg === "--format" || arg === "-f") {
+    else if (arg === "--no-exec") opts.noExec = true;
+    else if (arg === "--model") {
+      const m = argv[++i];
+      if (m === "attack-path" || m === "lifecycle" || m === "all") {
+        opts.formalModel = m;
+      }
+    } else if (arg === "--emit-tla") {
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) {
+        opts.emitTla = argv[++i];
+      } else {
+        opts.emitTla = ".alchesec-tla";
+      }
+    } else if (arg === "--format" || arg === "-f") {
       opts.format = (argv[++i] ?? "pretty") as OutputFormat;
     } else if (arg === "--fail-on") {
       opts.failOn = argv[++i] as Severity;
@@ -99,6 +130,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   if (
     first === "scan" ||
     first === "diff" ||
+    first === "verify" ||
     first === "rules" ||
     first === "init" ||
     first === "mcp" ||
@@ -230,6 +262,7 @@ alchesec — Security Scanner, Blast-Radius Analyzer, Effect Guardrail & MCP Ser
 Usage:
   alchesec [path] [options]                 Scan an Alchemy project (default command)
   alchesec scan [path] [options]            Scan TS stack + .alchemy/state
+  alchesec verify [path] [options]          Formally verify attack paths & deploy safety with TLA-ts
   alchesec diff [path] [--base origin/main] Compute blast-radius & privilege escalation diff
   alchesec analyze-plan                     Analyze piped \`alchemy plan\` output from stdin
   alchesec rules [rule-id]                  List all 50 rules or inspect one rule in detail
@@ -244,6 +277,9 @@ Options:
   --fail-on <critical|high|medium|low>            Exit 1 at or above severity (default: high)
   --compliance                                    Print detailed SOC 2 & ISO 27001 control table
   --fix / --fix-dry-run                           Auto-harden safe findings in place (or preview)
+  --model <attack-path|lifecycle|all>             Formal model(s) for \`verify\` (default: all)
+  --emit-tla [dir|-]                              Write synthesized .tla.ts model(s) to dir or stdout
+  --no-exec                                       Synthesize .tla.ts without running TLA-ts checker
   -o, --output <file>                             Write report to file
   --no-color                                      Disable ANSI colors
 `);
@@ -311,6 +347,55 @@ export default defineConfig({
       "utf8",
     );
     process.stdout.write(`Created ${cfgPath}\n`);
+    return 0;
+  }
+
+  if (opts.command === "verify") {
+    const rootDir = resolve(opts.target || ".");
+    const fileConfig = await loadConfig(rootDir);
+    const graph = analyzeAlchemyProject(rootDir, {
+      deep: opts.deep || fileConfig.deep,
+    });
+    enrichGraphWithState(graph);
+
+    const report = await runFormalVerification(graph, {
+      mode: opts.formalModel,
+      stage: opts.stage ?? fileConfig.stage,
+      execute: !opts.noExec,
+    });
+
+    if (opts.emitTla) {
+      if (opts.emitTla === "-") {
+        const combined = report.models
+          .map((m) => `// ===== ${m.fileName} =====\n${m.model.tlaTsSource}`)
+          .join("\n");
+        emitOutput(combined, opts.outputFile);
+        return 0;
+      }
+      const emitDir = resolve(opts.emitTla);
+      mkdirSync(emitDir, { recursive: true });
+      for (const m of report.models) {
+        writeFileSync(resolve(emitDir, m.fileName), m.model.tlaTsSource, "utf8");
+      }
+      process.stderr.write(
+        `[alchesec] Wrote ${report.models.length} TLA-ts model(s) to ${emitDir}\n`,
+      );
+    }
+
+    const rendered =
+      opts.format === "json"
+        ? JSON.stringify(report, null, 2)
+        : opts.format === "markdown"
+          ? formatFormalVerificationMarkdown(report)
+          : formatFormalVerificationPretty(report, { color: !opts.noColor });
+
+    emitOutput(rendered, opts.outputFile);
+
+    if (opts.noExec) return 0;
+    if (!report.tlaAvailable) return 2;
+    if (report.totalViolations > 0 || report.models.some((m) => m.status === "error")) {
+      return 1;
+    }
     return 0;
   }
 

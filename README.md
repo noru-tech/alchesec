@@ -29,7 +29,8 @@
 - **[50 Built-in Rules Across 4 Packs](./docs/rules/README.md):**
   - **Alchemy Core (16)** · **Cloudflare (12)** · **AWS (12)** · **GCP (10)**
   - Every rule maps to **SOC 2 (TSC)**, **ISO/IEC 27001:2022 (Annex A)**, and **CWE**.
-- **Safe AST Autofixing (`--fix`):** Byte-span edits via `oxc-parser`, syntax-verified before writing.
+- **Safe AST Autofixing (`--fix`):** Byte-span edits via `oxc-parser`, syntax-verified before writing (autofix rollback & suppression invariants formally verified with [TLA-ts](./specs/autofix-engine.tla.ts)).
+- **Formal Model Checking (`alchesec verify` via [TLA-ts](https://tla-ts.com)):** Compiles your Alchemy `InfraGraph` into `.tla.ts` state machines to exhaustively verify multi-hop attack-path reachability and concurrent deploy/rollback safety — emitting minimal counterexample traces when invariants fail.
 - **Effect Deploy-Time Guardrails (`alchesec/policy`):** Block insecure stacks in TypeScript before `alchemy deploy` touches any cloud API.
 - **Built-in MCP Server (`alchesec mcp`):** Let Claude Code, Cursor, Codex, and Antigravity harden `alchemy.run.ts` while writing code.
 - **Zero Lock-In, 100% MIT:** Runs on **Bun and Node.js 20+**, zero telemetry, zero cloud credentials required for static/state scans, native **SARIF 2.1.0** for GitHub Code Scanning, and optional `--format noru` compliance evidence export.
@@ -56,6 +57,10 @@ bunx alchesec scan . --fix
 # Check blast-radius & privilege escalation against main
 bunx alchesec diff --base origin/main
 
+# Formally verify multi-hop attack paths & deploy/rollback safety with TLA-ts (optional peer `tla`)
+bunx alchesec verify . --emit-tla ./tla-models --no-exec
+bun add -d tla && bunx alchesec verify .
+
 # Pipe `alchemy plan` output for destructive change detection
 alchemy plan | bunx alchesec analyze-plan
 ```
@@ -71,6 +76,7 @@ alchemy plan | bunx alchesec analyze-plan
 | `.alchemy/state/*.json` Secret & Encryption Hygiene | **Yes** | No | No |
 | Cloudflare + AWS + GCP + Alchemy Core Rules | **Yes ([50 rules](./docs/rules/README.md))** | HCL/TF only | HCL/CFN/K8s |
 | Deploy-Time TypeScript / Effect Policy Guardrails | **Yes (`alchesec/policy`)** | No | No |
+| Formal TLA+ Attack-Path & Rollback Verification | **Yes (`alchesec verify`)** | No | No |
 | Built-in MCP Server for AI Coding Agents | **Yes (`alchesec mcp`)** | No | No |
 | SARIF 2.1.0 + SOC 2 / ISO 27001 Control Mapping | **Yes** | Partial | Yes |
 
@@ -118,7 +124,7 @@ Prevent AI coding assistants from introducing public buckets, plaintext secrets,
 }
 ```
 
-Tools exposed: `scan_alchemy_project`, `analyze_alchemy_snippet`, `explain_rule`, `suggest_hardening_fix`, and `check_compliance_posture`.
+Tools exposed: `scan_alchemy_project`, `analyze_alchemy_snippet`, `verify_alchemy_stack`, `explain_rule`, `suggest_hardening_fix`, and `check_compliance_posture`.
 
 ---
 
