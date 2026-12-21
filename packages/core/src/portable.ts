@@ -25,8 +25,7 @@ export type SourceParserFn = (
 const IGNORE_PATTERN =
   /alchesec-ignore(?:-next-line)?\s+([A-Z]{2,6}-[A-Z0-9]{2,8}-\d{3}|\*)(?:\s*:\s*(.*))?$/i;
 
-const AUTH_ANNOTATION_PATTERN =
-  /alchesec-auth(?:-next-line)?(?:\s+([A-Za-z0-9_.*-]+(?:\s*,\s*[A-Za-z0-9_.*-]+)*))?(?:\s*:\s*(.*))?$/i;
+const TARGET_TOKEN_RE = /^[A-Za-z0-9_.*-]+$/;
 
 export interface AuthAnnotationRecord {
   /** Target resource IDs or wildcard patterns; empty means line-adjacent resource */
@@ -37,6 +36,41 @@ export interface AuthAnnotationRecord {
   missingReason?: boolean;
 }
 
+function parseAuthAnnotationDirective(
+  text: string,
+): { resourceIds: string[]; rawReason: string } | undefined {
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf("alchesec-auth");
+  if (idx === -1) return undefined;
+
+  let rest = text.slice(idx + "alchesec-auth".length);
+  if (rest.toLowerCase().startsWith("-next-line")) {
+    rest = rest.slice("-next-line".length);
+  }
+  // Ensure directive boundary (must be end, whitespace, or ':')
+  if (rest.length > 0 && !/^[\s:]/.test(rest)) {
+    return undefined;
+  }
+
+  const colonIdx = rest.indexOf(":");
+  const rawTargets = (colonIdx === -1 ? rest : rest.slice(0, colonIdx)).trim();
+  const rawReason = colonIdx === -1 ? "" : rest.slice(colonIdx + 1).trim();
+
+  if (!rawTargets) {
+    return { resourceIds: [], rawReason };
+  }
+
+  const parts = rawTargets
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0 || !parts.every((p) => TARGET_TOKEN_RE.test(p))) {
+    return undefined;
+  }
+
+  return { resourceIds: parts, rawReason };
+}
+
 export function extractAuthAnnotationsFromComments(
   filePath: string,
   source: string,
@@ -44,26 +78,16 @@ export function extractAuthAnnotationsFromComments(
 ): AuthAnnotationRecord[] {
   const records: AuthAnnotationRecord[] = [];
   for (const comment of comments) {
-    const text = comment.value.trim();
-    const match = AUTH_ANNOTATION_PATTERN.exec(text);
-    if (!match) continue;
+    const parsed = parseAuthAnnotationDirective(comment.value.trim());
+    if (!parsed) continue;
 
-    const rawTargets = (match[1] ?? "").trim();
-    const resourceIds = rawTargets
-      ? rawTargets
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-      : [];
-    const rawReason = (match[2] ?? "").trim();
     const { line } = offsetToLineColumn(source, comment.start);
-
     records.push({
-      resourceIds,
-      reason: rawReason || "(no audit reason provided)",
+      resourceIds: parsed.resourceIds,
+      reason: parsed.rawReason || "(no audit reason provided)",
       line,
       filePath,
-      missingReason: rawReason.length === 0,
+      missingReason: parsed.rawReason.length === 0,
     });
   }
   return records;
@@ -81,16 +105,32 @@ export function extractAuthAnnotationsWithParser(
 export function matchesResourcePattern(resourceId: string, pattern: string): boolean {
   const trimmed = pattern.trim();
   if (!trimmed) return false;
-  if (trimmed === "*" || trimmed.toLowerCase() === resourceId.toLowerCase()) {
+  const target = resourceId.toLowerCase();
+  const pat = trimmed.toLowerCase();
+  if (pat === "*" || pat === target) {
     return true;
   }
-  if (trimmed.includes("*")) {
-    const escaped = trimmed
-      .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*/g, ".*");
-    return new RegExp(`^${escaped}$`, "i").test(resourceId);
+  if (!pat.includes("*")) {
+    return false;
   }
-  return false;
+  // Linear-time wildcard matching (`*` matches any sequence) without dynamic RegExp
+  const segments = pat.split("*");
+  let pos = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]!;
+    if (i === 0) {
+      if (!target.startsWith(seg)) return false;
+      pos = seg.length;
+    } else if (i === segments.length - 1) {
+      if (!target.endsWith(seg) || target.length - seg.length < pos) return false;
+      pos = target.length;
+    } else if (seg.length > 0) {
+      const found = target.indexOf(seg, pos);
+      if (found === -1) return false;
+      pos = found + seg.length;
+    }
+  }
+  return true;
 }
 
 export function normalizeAuthenticatedEntrypoints(
