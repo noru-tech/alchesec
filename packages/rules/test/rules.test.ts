@@ -562,4 +562,41 @@ export default Alchemy.Stack(
     const localRes = evaluateRules(localGraph, ALL_RULES, { stage: "prod" });
     expect(localRes.activeFindings.map((f) => f.ruleId)).toContain("ALC-STATE-004");
   });
+
+  test("CF-WKR-001 recognizes dynamic prod-disabled workers.dev guards like url: !isProd", () => {
+    const base = (urlExpr: string) => `
+import alchemy from "alchemy";
+import { Worker } from "alchemy/cloudflare";
+
+const stage = process.env.ALCHEMY_STAGE || "prod";
+const isProd = stage === "prod";
+
+const app = await alchemy("ci-cache", { stage, password: process.env.ALCHEMY_PASSWORD });
+export const worker = await Worker("ci-cache-worker", {
+  entrypoint: "./src/worker.ts",
+  compatibilityDate: "2026-07-01",
+  ...(isProd ? { domains: ["ci-cache.example.com"] } : {}),
+  url: ${urlExpr},
+  observability: { enabled: true },
+});
+await app.finalize();
+`;
+
+    for (const safeExpr of [
+      "!isProd",
+      'stage !== "prod"',
+      "isProd ? false : true",
+      "isDev",
+    ]) {
+      const g = analyzeAlchemySnippet(base(safeExpr));
+      const r = evaluateRules(g, ALL_RULES, { stage: "prod" });
+      expect(r.activeFindings.map((f) => f.ruleId)).not.toContain("CF-WKR-001");
+    }
+
+    for (const unsafeExpr of ["true", "isProd ? true : false"]) {
+      const g = analyzeAlchemySnippet(base(unsafeExpr));
+      const r = evaluateRules(g, ALL_RULES, { stage: "prod" });
+      expect(r.activeFindings.map((f) => f.ruleId)).toContain("CF-WKR-001");
+    }
+  });
 });

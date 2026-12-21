@@ -17,6 +17,20 @@ import {
 const PERMISSIVE_ACCESS_RE =
   /decision\s*:\s*["']bypass["']|everyone\s*:\s*(?:true|\{\s*\})|emailDomain\s*:\s*["']\*["']|email_domain\s*:\s*\{\s*domain\s*:\s*["']\*["']\s*\}/i;
 
+const DISABLED_IN_PROD_PATTERNS = [
+  /^!\s*(?:isProd|isProduction|prod)\b/i,
+  /\b(?:stage|env|environment|node_env|alchemy_stage)\s*!==?\s*["'](?:prod|production|live)["']/i,
+  /\b(?:isProd|isProduction)\s*\?\s*false\s*:/i,
+  /\b(?:stage|env|environment)\s*===?\s*["'](?:prod|production|live)["']\s*\?\s*false\s*:/i,
+  /^(?:isDev|isDevelopment|isLocal|isPreview|isStaging)$/i,
+];
+
+function isDisabledInProdExpression(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  return DISABLED_IN_PROD_PATTERNS.some((re) => re.test(trimmed));
+}
+
 export const CLOUDFLARE_RULES: SecurityRule[] = [
   defineRule({
     id: "CF-WKR-001",
@@ -33,8 +47,17 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
         if (!isProdContext(res, graph, config)) continue;
 
         const hasCustomDomain = Boolean(res.properties.domains || res.properties.routes || res.properties.customDomains);
+        const workersDevProp =
+          res.properties.url ?? res.properties.workersDev ?? res.properties.workers_dev;
         const workersDev = getBoolProp(res.properties, "url", "workersDev", "workers_dev");
         if (workersDev === false) continue;
+        if (
+          workersDevProp &&
+          workersDevProp.kind !== "literal" &&
+          isDisabledInProdExpression(workersDevProp.raw)
+        ) {
+          continue;
+        }
         if (!hasCustomDomain && workersDev !== true) continue;
 
         findings.push({

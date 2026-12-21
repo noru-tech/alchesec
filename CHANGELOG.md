@@ -2,6 +2,14 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.3.3] - 2026-12-21
+
+### Fixed
+- **Cloudflare Access guard detection (#27):** Recognized Worker `access: { policies }` and `Cloudflare.Access.Application` as authentication guards in `ALC-PATH-001` and `alchesec verify`, while still flagging permissive (`everyone`, wildcard email domain, `bypass`) or empty policies in `CF-ACC-001` / `ALC-PATH-001`.
+- **D1 & Alchemy v2 deletion protection (#28):** Recognized `.pipe(protect())` and `.pipe(retain())` (excluding `false` arguments) on D1 databases and other stateful resources in `CF-D1-001` / `ALC-RES-001`, and updated Alchemy v2 autofix to emit `.pipe(protect())` with an `alchemy/RemovalPolicy` import instead of invalid `{ deletionProtection: true }`.
+- **Cloudflare encrypted remote state (#29):** Recognized `Cloudflare.state()` / `Cloudflare.StateStore()` (including aliased and named imports) as encrypted at rest in `ALC-STATE-004`.
+- **Dynamic prod `workers.dev` guards (`CF-WKR-001`):** Recognized `url: !isProd`, `url: stage !== "prod"`, `url: isProd ? false : true`, and `url: isDev` alongside conditional custom-domain spreads (`...(isProd ? { domains: [...] } : {})`) without false-positiving in production.
+
 ## [0.3.2] - 2026-12-21
 
 ### Added

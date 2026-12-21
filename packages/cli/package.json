@@ -1,6 +1,6 @@
 {
   "name": "alchesec",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Security scanner, blast-radius analyzer, Effect policy guardrail, and MCP server for Alchemy TypeScript IaC stacks.",
   "license": "MIT",
   "homepage": "https://github.com/noru-tech/alchesec",

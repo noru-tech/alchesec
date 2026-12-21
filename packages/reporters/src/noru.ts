@@ -5,7 +5,7 @@ export function formatJson(result: ScanResult): string {
   return JSON.stringify(
     {
       tool: "alchesec",
-      version: "0.3.2",
+      version: "0.3.3",
       alchemyVersion: result.graph.detectedVersion,
       durationMs: result.durationMs,
       shouldFail: result.shouldFail,
@@ -36,7 +36,7 @@ export function formatNoruEvidence(result: ScanResult): string {
       evidenceType: "iac_security_scan",
       source: {
         tool: "alchesec",
-        toolVersion: "0.3.2",
+        toolVersion: "0.3.3",
         framework: "alchemy",
         alchemyVersion: result.graph.detectedVersion,
       },
