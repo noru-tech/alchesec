@@ -6,6 +6,7 @@ import {
 import type { AlchesecConfig } from "./config-types.ts";
 import { SEVERITY_ORDER, type AlchemyGraph, type Severity } from "./ir.ts";
 import {
+  applyAuthenticatedEntrypointsToGraph,
   extractFileSuppressionsWithParser,
   findMatchingSuppression,
   type SourceParserFn,
@@ -140,10 +141,16 @@ export function evaluateRulesWithParser(
     }
   }
 
+  const { graph: evalGraph } = applyAuthenticatedEntrypointsToGraph(
+    graph,
+    config.authenticatedEntrypoints,
+    config.stage,
+  );
+
   const rawFindings: Finding[] = [];
   for (const rule of activeRules) {
     const override = config.rules?.[rule.id];
-    const emitted = rule.evaluate(graph, {
+    const emitted = rule.evaluate(evalGraph, {
       stage: config.stage,
       options: override?.options,
     });

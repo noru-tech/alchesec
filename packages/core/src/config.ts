@@ -5,6 +5,8 @@ import type { AlchesecConfig } from "./config-types.ts";
 export {
   defineConfig,
   type AlchesecConfig,
+  type AuthenticatedEntrypointConfig,
+  type AuthenticatedEntrypointEntry,
   type IgnoreEntry,
   type PresetName,
   type RuleOverride,

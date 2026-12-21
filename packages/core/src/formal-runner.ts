@@ -277,11 +277,15 @@ export function formatFormalVerificationPretty(
 
     if (m.status === "proved") {
       const invNames = Object.keys(m.model.invariants).join(", ");
+      const authNotes = m.model.assumptions.filter((a) =>
+        a.startsWith("Authenticated entrypoint ("),
+      );
       out.push(
         dim(
           `  Explored ${m.distinctStates} distinct state(s) (${m.generatedStates} generated, depth ${m.depth}) in ${m.durationMs}ms.`,
         ),
         dim(`  Invariants verified: ${invNames}`),
+        ...authNotes.map((note) => dim(`  Assumed: ${note}`)),
         "",
       );
     } else if (m.status === "violated") {
@@ -366,8 +370,14 @@ export function formatFormalVerificationMarkdown(
     if (m.status === "proved") {
       lines.push(
         `Verified across **${m.distinctStates} distinct states** (depth ${m.depth}, ${m.durationMs}ms).`,
-        "",
       );
+      const authNotes = m.model.assumptions.filter((a) =>
+        a.startsWith("Authenticated entrypoint ("),
+      );
+      for (const note of authNotes) {
+        lines.push(`- _${note}_`);
+      }
+      lines.push("");
     } else if (m.status === "violated") {
       lines.push(
         `- **Violated invariant:** \`${m.violatedInvariantName}\` — ${m.violatedInvariant?.title ?? ""}`,

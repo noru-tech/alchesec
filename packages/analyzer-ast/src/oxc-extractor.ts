@@ -3,6 +3,7 @@ import { extname, join, relative, resolve } from "node:path";
 import type { AlchemyGraph } from "@alchesec/core";
 import { parseSync } from "oxc-parser";
 import {
+  applyNamedAuthAnnotationsToGraph,
   collectProjectContextFromFile,
   createEmptyGraphRaw,
   createProjectExtractionContext,
@@ -133,7 +134,8 @@ export function analyzeDirectoryFast(
     extractFileToGraph(filePath, content, graph, projectCtx, options.stage);
   }
 
-  // Pass 3: merge companion settings, propagate stack RemovalPolicy, and build GCP resource/SA graph
+  // Pass 3: apply cross-file named `// alchesec-auth <id>: <reason>` annotations, merge companion settings, and build GCP resource/SA graph
+  applyNamedAuthAnnotationsToGraph(graph, projectCtx.namedAuthAnnotations);
   postProcessAlchemyGraph(graph);
 
   return graph;

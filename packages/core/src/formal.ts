@@ -1,3 +1,4 @@
+import type { AuthenticatedEntrypointConfig } from "./config-types.ts";
 import type {
   AlchemyGraph,
   BindingEdge,
@@ -7,6 +8,7 @@ import type {
   ResourceNode,
   Severity,
 } from "./ir.ts";
+import { applyAuthenticatedEntrypointsToGraph } from "./portable.ts";
 
 export type FormalModelKind = "attack-path" | "iam-escalation" | "lifecycle";
 export type FormalVerifyMode = FormalModelKind | "all";
@@ -73,6 +75,12 @@ export interface SynthesizeFormalOptions {
   mode?: FormalVerifyMode;
   stage?: string;
   maxResources?: number;
+  /**
+   * Public entrypoints that enforce authentication in application code outside
+   * the IaC directory. Applied to `attack-path` (unauthenticated reachability)
+   * while `iam-escalation` retains defense-in-depth post-auth compromise checks.
+   */
+  authenticatedEntrypoints?: AuthenticatedEntrypointConfig[];
 }
 
 const SECRET_KEY_RE =
@@ -233,10 +241,20 @@ function selectResources(
   graph: AlchemyGraph,
   maxResources: number,
   filter?: (r: ResourceNode) => boolean,
+  options: { prioritizeUnauthenticated?: boolean } = {},
 ): { selected: ModeledResourceSummary[]; truncatedCount: number } {
   const boundIds = new Set<string>();
   const adminSourceIds = new Set<string>();
   const adminTargetIds = new Set<string>();
+  const unauthEntrypointIds = new Set<string>();
+  const directUnauthTargetIds = new Set<string>();
+
+  for (const res of graph.resources) {
+    if (isExploitablePublicCompute(res) && !res.handlerSignals?.hasAuthGuard) {
+      unauthEntrypointIds.add(res.id);
+    }
+  }
+
   for (const edge of graph.bindings) {
     boundIds.add(edge.fromResourceId);
     boundIds.add(edge.toResourceId);
@@ -244,26 +262,51 @@ function selectResources(
       adminSourceIds.add(edge.fromResourceId);
       adminTargetIds.add(edge.toResourceId);
     }
+    if (unauthEntrypointIds.has(edge.fromResourceId) && !edge.hasAuthGuard) {
+      directUnauthTargetIds.add(edge.toResourceId);
+    }
   }
 
   const candidates = filter ? graph.resources.filter(filter) : [...graph.resources];
 
   // Prioritize security-relevant resources so state space remains compact and focused:
-  // 1. Public compute entrypoints bound to workloads/identities (roots of attack paths)
-  // 2. Deploy/admin target identities reachable via admin edges
-  // 3. Intermediate/source identities with outgoing admin/impersonation edges
-  // 4. Directly public stores, stateful stores, and secret holders
+  // 1. Unauthenticated public compute entrypoints bound to workloads/identities
+  // 2. Identities directly bound from unauthenticated public entrypoints (so guarding some services never hides an unguarded sibling)
+  // 3. Deploy/admin target identities reachable via admin edges
+  // 4. Intermediate/source identities with outgoing admin/impersonation edges
+  // 5. Directly public stores, stateful stores, and secret holders
   const scored = candidates.map((res) => {
     const publicStore = isDirectlyPublicStore(res);
     const hardcodedSecret =
       hasHardcodedSecretProp(res.properties) ||
       (res.stateMeta?.unencryptedSecrets?.length ?? 0) > 0;
     const exploitableCompute = isExploitablePublicCompute(res);
+    const hasAuth = Boolean(res.handlerSignals?.hasAuthGuard);
     const isDeployId = isDeployIdentityResource(res);
     const isImpersonationActor =
       res.resourceType === "gcp:iam:service-account" && adminSourceIds.has(res.id);
+    const computePriority = options.prioritizeUnauthenticated
+      ? exploitableCompute && !hasAuth && boundIds.has(res.id)
+        ? 240
+        : exploitableCompute && !hasAuth
+          ? 110
+          : exploitableCompute && boundIds.has(res.id)
+            ? 45
+            : exploitableCompute
+              ? 20
+              : 0
+      : exploitableCompute && boundIds.has(res.id)
+        ? 200
+        : exploitableCompute
+          ? 60
+          : 0;
+    const unauthTargetBoost =
+      options.prioritizeUnauthenticated && directUnauthTargetIds.has(res.id)
+        ? 165
+        : 0;
     const priority =
-      (exploitableCompute && boundIds.has(res.id) ? 200 : exploitableCompute ? 60 : 0) +
+      computePriority +
+      unauthTargetBoost +
       (isDeployId && adminTargetIds.has(res.id) ? 180 : 0) +
       (isImpersonationActor ? 150 : 0) +
       (publicStore ? 120 : 0) +
@@ -301,11 +344,26 @@ function selectResources(
 
 export function synthesizeAttackPathModel(
   graph: AlchemyGraph,
-  options: { stage?: string; maxResources?: number } = {},
+  options: {
+    stage?: string;
+    maxResources?: number;
+    authenticatedEntrypoints?: AuthenticatedEntrypointConfig[];
+  } = {},
 ): SynthesizedFormalModel {
   const stage = inferStage(graph, options.stage);
+  const { graph: effectiveGraph, matched: authOverrides } =
+    applyAuthenticatedEntrypointsToGraph(
+      graph,
+      options.authenticatedEntrypoints,
+      stage,
+    );
   const maxResources = options.maxResources ?? 12;
-  const { selected, truncatedCount } = selectResources(graph, maxResources);
+  const { selected, truncatedCount } = selectResources(
+    effectiveGraph,
+    maxResources,
+    undefined,
+    { prioritizeUnauthenticated: true },
+  );
 
   const byId = new Map(selected.map((r) => [r.id, r]));
   const statefulResources = selected.filter((r) => r.isStateful);
@@ -517,7 +575,7 @@ export function synthesizeAttackPathModel(
       description:
         "Exhaustively checks whether an unauthenticated external actor can reach any stateful bucket, database, or KV store directly or via multi-hop bindings.",
       remediation:
-        "Add authentication/authorization guards (Cloudflare Access, GCP IAP, JWT/session verification) on public Workers/Cloud Run services, disable publicAccess on data stores, and narrow IAM/Effect bindings to least privilege.",
+        "Add authentication/authorization guards (Cloudflare Access, GCP IAP, JWT/session verification) on public Workers/Cloud Run services, disable publicAccess on data stores, and narrow IAM/Effect bindings to least privilege. If auth is enforced in application code outside this IaC directory, declare it via `authenticatedEntrypoints` in alchesec.config.ts or `// alchesec-auth <ResourceId>: <reason>`.",
       compliance: { soc2: ["CC6.1", "CC6.6"], iso27001: ["A.8.2", "A.8.20"], cwe: ["CWE-306", "CWE-284"] },
     };
 
@@ -607,6 +665,12 @@ export function synthesizeAttackPathModel(
     assumptions: [
       "Models static Alchemy AST resources, explicit Effect/v1 bindings, publicAccess flags, and detected auth guards.",
       "Does not model runtime business logic, network firewall rules configured outside Alchemy, or custom auth helpers not matched by handler signals.",
+      ...(authOverrides.length > 0
+        ? authOverrides.map(
+            (o) =>
+              `Authenticated entrypoint (${o.source}): ${o.resourceId} — ${o.reason}`,
+          )
+        : []),
       ...(statelessPublicOnly
         ? ["Stack has no stateful data stores or hardcoded secrets; stateless public entrypoints (e.g. static websites) are treated as intentionally public unless bound to unguarded internal services."]
         : []),
@@ -776,15 +840,25 @@ export function synthesizeLifecycleModel(
 
 export function synthesizeIamEscalationModel(
   graph: AlchemyGraph,
-  options: { stage?: string; maxResources?: number } = {},
+  options: {
+    stage?: string;
+    maxResources?: number;
+    authenticatedEntrypoints?: AuthenticatedEntrypointConfig[];
+  } = {},
 ): SynthesizedFormalModel | undefined {
   const stage = inferStage(graph, options.stage);
-  const deployNodes = graph.resources.filter((r) => isDeployIdentityResource(r));
+  const { graph: effectiveGraph, matched: authOverrides } =
+    applyAuthenticatedEntrypointsToGraph(
+      graph,
+      options.authenticatedEntrypoints,
+      stage,
+    );
+  const deployNodes = effectiveGraph.resources.filter((r) => isDeployIdentityResource(r));
   if (deployNodes.length === 0) return undefined;
 
   const maxResources = options.maxResources ?? 12;
   const { selected, truncatedCount } = selectResources(
-    graph,
+    effectiveGraph,
     maxResources,
     (r) =>
       r.resourceType === "gcp:iam:service-account" ||
@@ -811,10 +885,14 @@ export function synthesizeIamEscalationModel(
   let actionCount = 0;
 
   for (const res of selected) {
-    if (!res.isPublicEntrypoint || res.hasAuthGuard) continue;
-    const actionName = `exploitPublicIngress_${res.symbol}`;
+    if (!res.isPublicEntrypoint) continue;
+    const actionName = res.hasAuthGuard
+      ? `compromiseAuthenticatedWorkload_${res.symbol}`
+      : `exploitPublicIngress_${res.symbol}`;
     actionCount++;
-    const summary = `Unauthenticated public entrypoint ${res.resourceType} "${res.id}" has no detected auth guard`;
+    const summary = res.hasAuthGuard
+      ? `Defense-in-depth post-auth workload compromise on authenticated ${res.resourceType} "${res.id}"`
+      : `Unauthenticated public entrypoint ${res.resourceType} "${res.id}" has no detected auth guard`;
     actions[actionName] = {
       actionName,
       kind: "ingress",
@@ -834,7 +912,7 @@ export function synthesizeIamEscalationModel(
   }
 
   const seenEdges = new Set<string>();
-  for (const edge of graph.bindings) {
+  for (const edge of effectiveGraph.bindings) {
     const from = byId.get(edge.fromResourceId);
     const to = byId.get(edge.toResourceId);
     if (!from || !to || from.symbol === to.symbol) continue;
@@ -906,6 +984,13 @@ export function synthesizeIamEscalationModel(
     invariants,
     assumptions: [
       "Models public compute entrypoints, runtime Service Accounts, IAM impersonation edges, and project-wide serviceAccountAdmin grants.",
+      "Defense-in-depth: assumes even authenticated public workloads may suffer post-auth compromise, so runtime SAs must never escalate to CI/deploy identities.",
+      ...(authOverrides.length > 0
+        ? authOverrides.map(
+            (o) =>
+              `Authenticated entrypoint (${o.source}): ${o.resourceId} — ${o.reason} (still checked for post-auth IAM escalation)`,
+          )
+        : []),
       ...(truncatedCount > 0
         ? [`Bounded to the top ${maxResources} identity/compute nodes (${truncatedCount} lower-priority nodes omitted).`]
         : []),

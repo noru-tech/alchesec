@@ -15,6 +15,19 @@ export interface IgnoreEntry {
   reason: string;
 }
 
+export interface AuthenticatedEntrypointEntry {
+  /** Resource ID or wildcard pattern (e.g. "ServiceApi", "Service*") */
+  resourceId: string;
+  /** Audit reason describing where authentication is enforced (e.g. "Clerk JWT + API keys in apps/api") */
+  reason: string;
+  /** Optional stage restriction (applies to all stages when omitted) */
+  stages?: string[];
+}
+
+export type AuthenticatedEntrypointConfig =
+  | string
+  | AuthenticatedEntrypointEntry;
+
 export interface AlchesecConfig {
   preset?: PresetName;
   providers?: CloudProvider[];
@@ -25,6 +38,13 @@ export interface AlchesecConfig {
   exclude?: string[];
   rules?: Record<string, RuleOverride>;
   ignore?: IgnoreEntry[];
+  /**
+   * Public entrypoints that enforce authentication in application code outside
+   * the IaC directory (e.g. Clerk, Auth0, OAuth/JWT middleware, API keys).
+   * Recognized by `alchesec verify` (`attack-path`), `ALC-PATH-001`, and `GCP-FN-001`,
+   * and surfaced transparently in verification assumptions for auditability.
+   */
+  authenticatedEntrypoints?: AuthenticatedEntrypointConfig[];
 }
 
 export function defineConfig(config: AlchesecConfig): AlchesecConfig {

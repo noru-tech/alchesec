@@ -2,6 +2,18 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.3.2] - 2026-12-21
+
+### Added
+- **App-layer authentication declarations for `verify` & `scan`:**
+  - `authenticatedEntrypoints` option in `alchesec.config.ts` (`string | { resourceId, reason, stages? }`, supporting wildcards like `"Service*"`).
+  - Inline source annotations: `// alchesec-auth: <reason>` (line-adjacent) and `// alchesec-auth ServiceApi, ServiceApp: <reason>` (named targets, including cross-file and data-driven `Effect.forEach` loops).
+  - CLI `--authenticated <id1,id2>` flag (repeatable) and MCP `verify_alchemy_stack` `authenticatedEntrypoints` parameter + `model: "iam-escalation"` enum + `alchesec.config.ts` loading.
+  - All declared app-layer auth assumptions are printed transparently in `alchesec verify` (`pretty`, `markdown`, and `json`) output for auditability.
+- **Defense-in-depth formal modeling:**
+  - `attack-path` prioritizes unauthenticated public entrypoints and their directly bound runtime identities so declaring auth on some services never drops genuinely unguarded sibling services (e.g. a public scanner) from the 12-resource budget.
+  - `iam-escalation` models defense-in-depth post-auth workload compromise (`compromiseAuthenticatedWorkload_*`), ensuring `noDeployIdentityTakeover` continues to catch runtime-to-deploy privilege escalation even when public services enforce app-layer auth.
+
 ## [0.3.1] - 2026-12-21
 
 ### Added

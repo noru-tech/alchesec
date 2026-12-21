@@ -1,7 +1,10 @@
 import {
   createSpan,
+  extractAuthAnnotationsFromComments,
+  matchesResourcePattern,
   type AlchemyGraph,
   type AlchemyVersion,
+  type AuthAnnotationRecord,
   type PrivilegeLevel,
   type PropertyValue,
   type ResourceNode,
@@ -23,6 +26,7 @@ export interface ProjectExtractionContext {
   constValues: Map<string, PropertyValue>;
   removalPolicyHelpers: Map<string, "retain" | "protect">;
   stageConfigs: Map<string, PropertyValue>;
+  namedAuthAnnotations: AuthAnnotationRecord[];
 }
 
 export function createProjectExtractionContext(): ProjectExtractionContext {
@@ -30,7 +34,28 @@ export function createProjectExtractionContext(): ProjectExtractionContext {
     constValues: new Map(),
     removalPolicyHelpers: new Map(),
     stageConfigs: new Map(),
+    namedAuthAnnotations: [],
   };
+}
+
+export function applyNamedAuthAnnotationsToGraph(
+  graph: AlchemyGraph,
+  annotations: AuthAnnotationRecord[],
+): void {
+  if (annotations.length === 0) return;
+  for (const ann of annotations) {
+    if (ann.resourceIds.length === 0) continue;
+    for (const res of graph.resources) {
+      if (ann.resourceIds.some((pat) => matchesResourcePattern(res.id, pat))) {
+        res.handlerSignals = {
+          ...res.handlerSignals,
+          hasAuthGuard: true,
+          authReason: ann.reason,
+          authSource: "annotation",
+        };
+      }
+    }
+  }
 }
 
 interface LocalHelperDef {
@@ -1706,6 +1731,45 @@ export function extractFileToGraphWithParser(
   }
 
   visitNode(program, baseConstEnv, 0);
+
+  // Apply inline `// alchesec-auth: <reason>` and `// alchesec-auth ServiceApi: <reason>` annotations
+  const authAnnotations = extractAuthAnnotationsFromComments(
+    filePath,
+    source,
+    parsed.comments,
+  );
+  if (authAnnotations.length > 0) {
+    const fileResources = graph.resources.filter(
+      (r) => r.source?.filePath === filePath,
+    );
+    for (const ann of authAnnotations) {
+      if (ann.resourceIds.length === 0) {
+        for (const res of fileResources) {
+          const line = res.source?.startLine;
+          if (line !== undefined && (line === ann.line || line === ann.line + 1)) {
+            res.handlerSignals = {
+              ...res.handlerSignals,
+              hasAuthGuard: true,
+              authReason: ann.reason,
+              authSource: "annotation",
+            };
+          }
+        }
+      } else {
+        projectCtx?.namedAuthAnnotations.push(ann);
+        for (const res of fileResources) {
+          if (ann.resourceIds.some((pat) => matchesResourcePattern(res.id, pat))) {
+            res.handlerSignals = {
+              ...res.handlerSignals,
+              hasAuthGuard: true,
+              authReason: ann.reason,
+              authSource: "annotation",
+            };
+          }
+        }
+      }
+    }
+  }
 }
 
 export function createEmptyGraphRaw(rootDir: string): AlchemyGraph {
@@ -1739,6 +1803,7 @@ export function analyzeSnippetWithParser(
   const projectCtx = createProjectExtractionContext();
   collectProjectContextFromFile(filePath, code, projectCtx, parseFn);
   extractFileToGraphWithParser(filePath, code, graph, parseFn, projectCtx);
+  applyNamedAuthAnnotationsToGraph(graph, projectCtx.namedAuthAnnotations);
   postProcessAlchemyGraph(graph);
   return graph;
 }

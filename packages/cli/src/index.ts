@@ -18,6 +18,7 @@ import {
   formatFormalVerificationPretty,
   loadConfig,
   runFormalVerification,
+  type AuthenticatedEntrypointConfig,
   type FormalVerifyMode,
   type PresetName,
   type ScanResult,
@@ -62,6 +63,7 @@ export interface CliOptions {
   formalModel: FormalVerifyMode;
   emitTla?: string;
   noExec: boolean;
+  authenticated: string[];
 }
 
 export function parseCliArgs(argv: string[]): CliOptions {
@@ -77,6 +79,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     noColor: false,
     formalModel: "all",
     noExec: false,
+    authenticated: [],
   };
 
   const positionals: string[] = [];
@@ -117,6 +120,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
       opts.preset = argv[++i] as PresetName;
     } else if (arg === "--stage") {
       opts.stage = argv[++i];
+    } else if (arg === "--authenticated") {
+      const val = argv[++i];
+      if (val) opts.authenticated.push(val);
     } else if (arg === "--base") {
       opts.baseRef = argv[++i];
     } else if (arg === "--output" || arg === "-o") {
@@ -175,6 +181,26 @@ function emitOutput(text: string, outputFile?: string): void {
   }
 }
 
+function mergeAuthenticatedEntrypoints(
+  fromConfig: AuthenticatedEntrypointConfig[] | undefined,
+  fromCli: string[],
+): AuthenticatedEntrypointConfig[] | undefined {
+  const merged: AuthenticatedEntrypointConfig[] = [
+    ...(fromConfig ?? []),
+    ...fromCli.flatMap((item) =>
+      item
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .map((resourceId) => ({
+          resourceId,
+          reason: "Declared via --authenticated CLI flag",
+        })),
+    ),
+  ];
+  return merged.length > 0 ? merged : undefined;
+}
+
 export async function runScan(opts: CliOptions): Promise<{ exitCode: number; result: ScanResult }> {
   const started = performance.now();
   const rootDir = resolve(opts.target || ".");
@@ -185,6 +211,10 @@ export async function runScan(opts: CliOptions): Promise<{ exitCode: number; res
     failOn: opts.failOn ?? fileConfig.failOn,
     preset: opts.preset ?? fileConfig.preset,
     stage: opts.stage ?? fileConfig.stage,
+    authenticatedEntrypoints: mergeAuthenticatedEntrypoints(
+      fileConfig.authenticatedEntrypoints,
+      opts.authenticated,
+    ),
   };
 
   const graph = analyzeAlchemyProject(rootDir, {
@@ -254,7 +284,7 @@ export async function runCli(argv: string[]): Promise<number> {
   const opts = parseCliArgs(argv);
 
   if (opts.command === "version") {
-    process.stdout.write("alchesec 0.3.1\n");
+    process.stdout.write("alchesec 0.3.2\n");
     return 0;
   }
 
@@ -281,6 +311,7 @@ Options:
   --compliance                                    Print detailed SOC 2 & ISO 27001 control table
   --fix / --fix-dry-run                           Auto-harden safe findings in place (or preview)
   --model <attack-path|iam-escalation|lifecycle|all>  Formal model(s) for \`verify\` (default: all)
+  --authenticated <id1,id2>                       Declare app-layer authenticated entrypoints
   --emit-tla [dir|-]                              Write synthesized .tla.ts model(s) to dir or stdout
   --no-exec                                       Synthesize .tla.ts without running TLA-ts checker
   -o, --output <file>                             Write report to file
@@ -342,6 +373,9 @@ export default defineConfig({
   preset: "soc2",
   failOn: "high",
   deep: true,
+  // authenticatedEntrypoints: [
+  //   { resourceId: "ServiceApi", reason: "Clerk JWT + API key middleware in apps/api" }
+  // ],
   // ignore: [
   //   { ruleId: "CF-R2-001", resourceId: "MarketingAssets", reason: "Public marketing images" }
   // ],
@@ -365,6 +399,10 @@ export default defineConfig({
     const report = await runFormalVerification(graph, {
       mode: opts.formalModel,
       stage: opts.stage ?? fileConfig.stage,
+      authenticatedEntrypoints: mergeAuthenticatedEntrypoints(
+        fileConfig.authenticatedEntrypoints,
+        opts.authenticated,
+      ),
       execute: !opts.noExec,
     });
 
