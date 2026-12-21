@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>alchesec Playground — Interactive Alchemy Security &amp; Compliance Scanner</title>
+    <title>alchesec — Alchemy Security &amp; Compliance Playground</title>
     <meta
       name="description"
-      content="Test and auto-harden Alchemy TypeScript IaC stacks (Cloudflare, AWS, GCP) live in your browser with 46 security rules, SOC 2 & ISO 27001 scoring, and SARIF export."
+      content="Test and auto-harden Alchemy TypeScript IaC stacks (Cloudflare, AWS, GCP) live in your browser with 50 security rules, SOC 2 & ISO 27001 scoring, and SARIF export."
     />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="alchesec — Security Scanner &amp; Playground for Alchemy TypeScript IaC" />
     <meta
       property="og:description"
-      content="Paste any alchemy.run.ts, click Auto-Harden (--fix), and inspect live SOC 2 &amp; ISO 27001 readiness, Effect binding privilege audits, and SARIF output — 100% client-side."
+      content="Paste any alchemy.run.ts, click Auto-harden (--fix), and inspect live SOC 2 &amp; ISO 27001 readiness, Effect binding privilege audits, and SARIF output — 100% client-side."
     />
     <meta property="og:url" content="https://noru-tech.github.io/alchesec/" />
     <meta property="og:image" content="https://noru-tech.github.io/alchesec/social-card.png" />
@@ -20,32 +20,38 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="alchesec — Security Scanner &amp; Playground for Alchemy IaC" />
-    <meta name="twitter:description" content="46 rules across Cloudflare, AWS, GCP &amp; Alchemy Core. Try Auto-Harden (--fix) live in your browser." />
+    <meta name="twitter:description" content="50 rules across Cloudflare, AWS, GCP &amp; Alchemy Core. Try Auto-harden (--fix) live in your browser." />
     <meta name="twitter:image" content="https://noru-tech.github.io/alchesec/social-card.png" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2.5L20 6.5V13.2C20 17.5 16.5 20.5 12 22C7.5 20.5 4 17.5 4 13.2V6.5L12 2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M8.8 12.2L11 14.4L15.4 9.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
         <span class="brand-mark">alchesec</span>
-        <span class="brand-sub">Alchemy IaC Security Playground</span>
-        <span class="pill">50 Rules</span>
-        <span class="pill green">100% Client-Side</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-sub">Playground</span>
+        <span class="quiet-meta">50 rules · client-side</span>
       </div>
       <div class="topbar-actions">
-        <button id="share-btn" class="btn secondary">Copy Share Link</button>
+        <button id="share-btn" class="btn ghost">Copy link</button>
         <a
           class="btn primary"
           href="https://github.com/noru-tech/alchesec"
           target="_blank"
           rel="noreferrer"
-          >★ Star on GitHub</a
+          >GitHub</a
         >
       </div>
     </header>
 
     <section class="toolbar">
-      <div id="preset-bar" class="preset-bar"></div>
+      <div id="preset-bar" class="segmented" role="tablist" aria-label="Example stacks"></div>
       <div class="controls">
         <label class="select-wrap">
           <span>Stage</span>
@@ -56,17 +62,18 @@
           </select>
         </label>
         <label class="select-wrap">
-          <span>Preset</span>
+          <span>Rules</span>
           <select id="rule-preset-select">
-            <option value="default">default (all 50)</option>
+            <option value="default">All 50</option>
             <option value="soc2">SOC 2</option>
             <option value="iso27001">ISO 27001</option>
-            <option value="strict">strict</option>
+            <option value="strict">Strict</option>
           </select>
         </label>
-        <button id="autofix-btn" class="btn emerald">Auto-Harden (--fix)</button>
-        <button id="undo-btn" class="btn secondary" hidden>Undo</button>
-        <button id="reset-btn" class="btn secondary">Reset</button>
+        <div class="v-divider"></div>
+        <button id="autofix-btn" class="btn primary">Auto-harden</button>
+        <button id="undo-btn" class="btn ghost" hidden>Undo</button>
+        <button id="reset-btn" class="btn ghost">Reset</button>
       </div>
     </section>
 
@@ -75,8 +82,11 @@
     <main class="workspace">
       <section class="pane editor-pane">
         <div class="pane-header">
-          <span class="file-tab">alchemy.run.ts</span>
-          <span id="scan-meta" class="scan-meta">Scanning...</span>
+          <div class="file-meta">
+            <span class="file-dot"></span>
+            <span class="file-tab">alchemy.run.ts</span>
+          </div>
+          <span id="scan-meta" class="scan-meta">Scanning…</span>
         </div>
         <div class="editor-shell">
           <div id="line-gutter" class="line-gutter" aria-hidden="true"></div>
@@ -92,7 +102,7 @@
       </section>
 
       <section class="pane inspector-pane">
-        <div id="score-cards" class="score-cards"></div>
+        <div id="score-cards" class="score-strip"></div>
         <div id="tab-bar" class="tab-bar"></div>
         <div id="tab-panel" class="tab-panel"></div>
       </section>
@@ -100,9 +110,11 @@
 
     <footer class="footer">
       <span>100% client-side — your code never leaves your browser.</span>
-      <span>
-        MIT License · Built by
-        <a href="https://noru.tech" target="_blank" rel="noreferrer">Noru</a> ·
+      <span class="footer-links">
+        <span>MIT</span>
+        <span>·</span>
+        <a href="https://noru.tech" target="_blank" rel="noreferrer">Built by Noru</a>
+        <span>·</span>
         <a
           href="https://github.com/noru-tech/alchesec/blob/main/docs/rules/README.md"
           target="_blank"

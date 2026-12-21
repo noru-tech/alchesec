@@ -146,24 +146,21 @@ function insertSuppression(finding: Finding): void {
 function renderPresets(): void {
   presetBarEl.innerHTML = PLAYGROUND_PRESETS.map(
     (p) =>
-      `<button class="preset-chip ${state.presetId === p.id ? "active" : ""}" data-preset-id="${p.id}">
-        <span>${escapeHtml(p.label)}</span>
-        <span class="chip-tag">${escapeHtml(p.badge)}</span>
-      </button>`,
+      `<button class="preset-chip ${state.presetId === p.id ? "active" : ""}" role="tab" aria-selected="${state.presetId === p.id}" data-preset-id="${p.id}">${escapeHtml(p.label)}</button>`,
   ).join("");
 }
 
 function renderScoreCards(res: ScanResult): void {
   const s = res.summary;
-  const scoreColor =
+  const scoreClass =
     s.securityScore >= 80 ? "good" : s.securityScore >= 50 ? "warn" : "bad";
-  const soc2Color =
+  const soc2Class =
     s.compliance.soc2.scorePercent >= 80
       ? "good"
       : s.compliance.soc2.scorePercent >= 50
         ? "warn"
         : "bad";
-  const isoColor =
+  const isoClass =
     s.compliance.iso27001.scorePercent >= 80
       ? "good"
       : s.compliance.iso27001.scorePercent >= 50
@@ -171,19 +168,28 @@ function renderScoreCards(res: ScanResult): void {
         : "bad";
 
   scoreCardsEl.innerHTML = `
-    <div class="score-card">
+    <div class="score-cell">
       <div class="score-label">Security Score</div>
-      <div class="score-value ${scoreColor}">${s.securityScore}<span>/100</span></div>
-      <div class="score-sub">${s.bySeverity.critical} crit · ${s.bySeverity.high} high · ${s.bySeverity.medium} med · ${s.bySeverity.low} low</div>
+      <div class="score-row">
+        <div class="score-value">${s.securityScore}<span>/100</span></div>
+      </div>
+      <div class="score-meter"><div class="score-meter-fill ${scoreClass}" style="width:${s.securityScore}%"></div></div>
+      <div class="score-sub" title="${s.bySeverity.critical} critical, ${s.bySeverity.high} high, ${s.bySeverity.medium} medium, ${s.bySeverity.low} low">${s.bySeverity.critical}C · ${s.bySeverity.high}H · ${s.bySeverity.medium}M · ${s.bySeverity.low}L</div>
     </div>
-    <div class="score-card">
-      <div class="score-label">SOC 2 Readiness</div>
-      <div class="score-value ${soc2Color}">${s.compliance.soc2.scorePercent}%</div>
+    <div class="score-cell">
+      <div class="score-label">SOC 2</div>
+      <div class="score-row">
+        <div class="score-value">${s.compliance.soc2.scorePercent}<span>%</span></div>
+      </div>
+      <div class="score-meter"><div class="score-meter-fill ${soc2Class}" style="width:${s.compliance.soc2.scorePercent}%"></div></div>
       <div class="score-sub">${s.compliance.soc2.controlsPassed.length}/${s.compliance.soc2.controlsEvaluated} controls passing</div>
     </div>
-    <div class="score-card">
+    <div class="score-cell">
       <div class="score-label">ISO 27001:2022</div>
-      <div class="score-value ${isoColor}">${s.compliance.iso27001.scorePercent}%</div>
+      <div class="score-row">
+        <div class="score-value">${s.compliance.iso27001.scorePercent}<span>%</span></div>
+      </div>
+      <div class="score-meter"><div class="score-meter-fill ${isoClass}" style="width:${s.compliance.iso27001.scorePercent}%"></div></div>
       <div class="score-sub">${s.compliance.iso27001.controlsPassed.length}/${s.compliance.iso27001.controlsEvaluated} controls passing</div>
     </div>
   `;
@@ -228,12 +234,13 @@ function renderTabPanel(res: ScanResult): void {
         ].join("");
 
         return `
-          <article class="finding-card sev-${f.severity}">
+          <article class="finding-card">
             <div class="finding-head">
               <div class="finding-title-row">
-                <span class="sev-pill sev-${f.severity}">${f.severity.toUpperCase()}</span>
+                <span class="sev-dot sev-${f.severity}" aria-hidden="true"></span>
+                <span class="sev-label sev-${f.severity}">${f.severity}</span>
                 <a class="rule-id-link" href="${escapeHtml(f.docsUrl)}" target="_blank" rel="noreferrer">${escapeHtml(f.ruleId)}</a>
-                ${f.fix?.safe ? '<span class="fix-pill">autofix</span>' : ""}
+                ${f.fix?.safe ? '<span class="fix-tag">autofix</span>' : ""}
               </div>
               <div class="finding-actions">
                 ${line ? `<button class="mini-btn" data-jump-line="${line}">Line ${line}</button>` : ""}
@@ -242,7 +249,7 @@ function renderTabPanel(res: ScanResult): void {
             </div>
             <div class="finding-title">${escapeHtml(f.title)}</div>
             <p class="finding-msg">${escapeHtml(f.message)}</p>
-            <div class="finding-fix"><strong>Fix:</strong> ${escapeHtml(f.remediation)}</div>
+            <div class="finding-fix">→ ${escapeHtml(f.remediation)}</div>
             <div class="finding-meta">${compBadges}</div>
           </article>
         `;
@@ -304,7 +311,7 @@ function renderTabPanel(res: ScanResult): void {
           <div class="comp-group">
             <div class="comp-group-title pass">Passing Controls (${data.controlsPassed.length})</div>
             <div class="passing-pills">
-              ${data.controlsPassed.map((id) => `<span class="pass-pill">✓ ${escapeHtml(id)}</span>`).join("")}
+              ${data.controlsPassed.map((id) => `<span class="pass-pill"><span>✓</span>${escapeHtml(id)}</span>`).join("")}
             </div>
           </div>
         </section>`,
@@ -394,8 +401,10 @@ function runScanAndRender(): void {
 
   const safeFixable = result.activeFindings.filter((f) => f.fix?.safe).length;
   autofixBtn.disabled = safeFixable === 0;
-  autofixBtn.textContent =
-    safeFixable > 0 ? `Auto-Harden (--fix · ${safeFixable})` : "Auto-Harden (0 safe fixes)";
+  autofixBtn.innerHTML =
+    safeFixable > 0
+      ? `Auto-harden <span class="btn-count">${safeFixable}</span>`
+      : "Auto-harden";
   undoBtn.hidden = state.previousCode === null;
 
   if (parseError) {
@@ -504,9 +513,9 @@ shareBtn.addEventListener("click", async () => {
   const hash = encodeShareHash(state.code, state.stage, state.rulePreset);
   window.history.replaceState(null, "", hash);
   await navigator.clipboard.writeText(window.location.href);
-  shareBtn.textContent = "Link Copied!";
+  shareBtn.textContent = "Copied";
   setTimeout(() => {
-    shareBtn.textContent = "Copy Share Link";
+    shareBtn.textContent = "Copy link";
   }, 1500);
 });
 
