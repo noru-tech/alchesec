@@ -2,6 +2,13 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.2.1] - 2026-12-21
+
+### Fixed
+- Eliminated false positives in `alchesec verify` (`attack-path`) on stateless public-site stacks (stacks with zero stateful stores, zero secrets, and zero unguarded internal lateral edges) by emitting `noProtectedAssetExposure`.
+- Eliminated $2^n$ state-space blowup on multi-worker stateless stacks (reducing 4,096 explored states to 1 state).
+- Synced terminal pretty-reporter banner version and normalized `packages/cli/package.json` metadata (`bin`, `repository.url`) for clean npm publishing.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

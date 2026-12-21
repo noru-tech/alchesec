@@ -31,7 +31,7 @@ export function formatSarif(result: ScanResult): string {
         tool: {
           driver: {
             name: "alchesec",
-            version: "0.2.0",
+            version: "0.2.1",
             informationUri: "https://github.com/noru-tech/alchesec",
             rules: result.rulesEvaluated.map((r) => ({
               id: r.id,
