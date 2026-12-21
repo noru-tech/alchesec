@@ -224,4 +224,32 @@ export default Alchemy.Stack(
     expect(parsed.models[0]?.status).toBe("violated");
     expect(parsed.models[0]?.tlaTsSource).toContain("export const");
   });
+
+  test("proves stateless public static-site stacks cleanly in 1 state without false positives", async () => {
+    const code = `
+import alchemy from "alchemy";
+import { Assets, Worker, Zone, CustomDomain } from "alchemy/cloudflare";
+
+const app = await alchemy("docs-site");
+export const assets = await Assets("docs-assets", { path: ".output/public" });
+export const worker = await Worker("docs-worker", {
+  script: "export default { fetch(req, env) { return env.ASSETS.fetch(req); } }",
+  url: true,
+});
+export const zone = await Zone("docs-zone", { name: "example.com" });
+export const domain = await CustomDomain("docs-domain", { name: "example.com", workerName: worker.id });
+await app.finalize();
+`;
+
+    const graph = analyzeAlchemySnippet(code, "docs-site.run.ts");
+    const report = await runFormalVerification(graph);
+    expect(report.tlaAvailable).toBe(true);
+    expect(report.allProved).toBe(true);
+    expect(report.totalViolations).toBe(0);
+
+    const attack = report.models.find((m) => m.kind === "attack-path");
+    expect(attack?.status).toBe("proved");
+    expect(attack?.distinctStates).toBe(1);
+    expect(Object.keys(attack?.model.invariants ?? {})).toContain("noProtectedAssetExposure");
+  });
 });

@@ -316,10 +316,28 @@ export function synthesizeAttackPathModel(
     lines.push("let secretExfiltrated = false;", "");
   }
 
+  const statelessPublicOnly =
+    statefulResources.length === 0 && secretResources.length === 0;
+  const internalTargets = selected.filter(
+    (r) => !r.isPublicEntrypoint && !r.isDirectlyPublicStore,
+  );
+  const hasInternalLateralEdge = graph.bindings.some((e) => {
+    const target = byId.get(e.toResourceId);
+    return Boolean(
+      target &&
+        !target.isPublicEntrypoint &&
+        !target.isDirectlyPublicStore &&
+        !e.hasAuthGuard,
+    );
+  });
+  const hasProtectedAssets =
+    !statelessPublicOnly || (internalTargets.length > 0 && hasInternalLateralEdge);
+
   let actionCount = 0;
 
   // 1. Public ingress actions (unauthenticated entrypoints or publicly exposed stores)
-  for (const res of selected) {
+  // Skip when the stack has only stateless public entrypoints and zero protected assets/internal targets.
+  for (const res of hasProtectedAssets ? selected : []) {
     const unauthenticatedEntrypoint = res.isPublicEntrypoint && !res.hasAuthGuard;
     if (!unauthenticatedEntrypoint && !res.isDirectlyPublicStore) continue;
 
@@ -470,16 +488,32 @@ export function synthesizeAttackPathModel(
   }
 
   if (Object.keys(invariants).length === 0) {
-    const noCompExpr = selected.map((r) => `!compromised.${r.symbol}`).join(" && ");
-    lines.push(`export const noUnauthenticatedEntrypointExposure = () => ${noCompExpr};`);
-    invariants.noUnauthenticatedEntrypointExposure = {
-      name: "noUnauthenticatedEntrypointExposure",
-      title: "No unauthenticated public resource compromise",
-      severity: "medium",
-      description: "Checks whether any modeled resource is reachable without an auth guard.",
-      remediation: "Guard public entrypoints with authentication middleware or Cloudflare Access.",
-      compliance: { soc2: ["CC6.1"], iso27001: ["A.8.20"], cwe: ["CWE-306"] },
-    };
+    if (internalTargets.length > 0 && hasInternalLateralEdge) {
+      const noInternalExpr = internalTargets.map((r) => `!compromised.${r.symbol}`).join(" && ");
+      lines.push(`export const noUnauthenticatedInternalCompromise = () => ${noInternalExpr};`);
+      invariants.noUnauthenticatedInternalCompromise = {
+        name: "noUnauthenticatedInternalCompromise",
+        title: "No unauthenticated attack path reaches internal bound services",
+        severity: "medium",
+        description:
+          "Checks whether an unauthenticated public entrypoint can pivot across bindings to internal services.",
+        remediation:
+          "Guard public entrypoints with authentication middleware or Cloudflare Access before invoking internal bindings.",
+        compliance: { soc2: ["CC6.1", "CC6.6"], iso27001: ["A.8.20"], cwe: ["CWE-306"] },
+      };
+    } else {
+      lines.push("export const noProtectedAssetExposure = () => true;");
+      invariants.noProtectedAssetExposure = {
+        name: "noProtectedAssetExposure",
+        title: "No stateful data stores or secrets exposed to unauthenticated ingress",
+        severity: "info",
+        description:
+          "Stack contains only stateless public entrypoints (e.g. static sites or DNS) with no stateful stores or hardcoded secrets.",
+        remediation:
+          "No action required unless this Worker handles privileged internal operations.",
+        compliance: { soc2: ["CC6.1"], iso27001: ["A.8.20"] },
+      };
+    }
   }
 
   lines.push("");
@@ -496,6 +530,9 @@ export function synthesizeAttackPathModel(
     assumptions: [
       "Models static Alchemy AST resources, explicit Effect/v1 bindings, publicAccess flags, and detected auth guards.",
       "Does not model runtime business logic, network firewall rules configured outside Alchemy, or custom auth helpers not matched by handler signals.",
+      ...(statelessPublicOnly
+        ? ["Stack has no stateful data stores or hardcoded secrets; stateless public entrypoints (e.g. static websites) are treated as intentionally public unless bound to unguarded internal services."]
+        : []),
       ...(truncatedCount > 0
         ? [`Bounded to the top ${maxResources} security-relevant resources (${truncatedCount} lower-priority resources omitted to keep state-space exploration fast).`]
         : []),
