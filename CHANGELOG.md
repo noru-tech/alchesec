@@ -2,6 +2,18 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.2.0] - 2026-12-21
+
+### Added
+- `alchesec verify`: Opt-in formal model checking powered by [TLA-ts](https://tla-ts.com) (`tla` optional peer dependency) that compiles any Alchemy `InfraGraph` into self-contained `.tla.ts` state machines for multi-hop attack-path reachability (`alchemy-attack-path.tla.ts`) and concurrent deploy/rollback state-lock safety (`alchemy-lifecycle.tla.ts`).
+- `--emit-tla [dir|-]` and `--no-exec` flags to synthesize `.tla.ts` specs with zero additional dependencies, plus `--model attack-path|lifecycle|all` and `pretty`/`json`/`markdown` reporting with counterexample traces mapped back to Alchemy resources, file/line spans, and SOC 2 / ISO 27001 / CWE controls.
+- MCP tool `verify_alchemy_stack` (via `handleMcpRequestAsync` in the stdio MCP server).
+- Internal formal TLA-ts specs in `specs/autofix-engine.tla.ts` (315 distinct states) and `specs/policy-and-suppression.tla.ts` (80 distinct states), verified in CI via `bun run verify:specs`.
+
+### Changed
+- Redesigned `docs/assets/social-card.svg` (`social-card.png`), `docs/assets/demo.svg`, and the live browser playground (`apps/playground/`) in a restrained Linear/Apple obsidian monochrome aesthetic.
+- Synced CLI, MCP, SARIF 2.1.0, JSON, and Noru evidence tool versions to `0.2.0`.
+
 ## [0.1.5] - 2026-12-20
 
 ### Added
