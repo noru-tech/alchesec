@@ -4,7 +4,7 @@
 [![CI](https://github.com/noru-tech/alchesec/actions/workflows/ci.yml/badge.svg)](https://github.com/noru-tech/alchesec/actions/workflows/ci.yml)
 [![Playground](https://img.shields.io/badge/Playground-Try%20Live-a855f7.svg)](https://noru-tech.github.io/alchesec/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/noru-tech/alchesec/blob/main/LICENSE)
-[![Rules](https://img.shields.io/badge/rules-75%20checks-8957e5.svg)](https://github.com/noru-tech/alchesec/blob/main/docs/rules/README.md)
+[![Rules](https://img.shields.io/badge/rules-78%20checks-8957e5.svg)](https://github.com/noru-tech/alchesec/blob/main/docs/rules/README.md)
 [![MCP Ready](https://img.shields.io/badge/MCP-built--in-2ea043.svg)](#mcp-server-for-ai-coding-agents)
 
 **The open-source security scanner, blast-radius analyzer, Effect policy guardrail, and MCP server for [Alchemy](https://alchemy.run) TypeScript IaC stacks.**
@@ -26,8 +26,8 @@
   - **Public-to-Data Attack Paths ([`ALC-PATH-001`](./docs/rules/alc-path-001.md)):** Traces unauthenticated Workers, Lambda Function URLs, and Cloud Functions wired directly to D1, R2, DynamoDB, or Firestore without auth/Access guards.
   - **Secrets & `.alchemy/state/` Hygiene ([`ALC-SEC-*`](./docs/rules/alc-sec-001.md), [`ALC-STATE-*`](./docs/rules/alc-state-001.md)):** Detects hardcoded literals, unredacted `process.env.*` secrets, missing `.gitignore` entries for `.alchemy/`, and plaintext secrets leaking outside Alchemy's `{"@secret": ...}` ciphertext envelope.
   - **Blast-Radius & PR Diff Analysis (`alchesec diff` / `analyze-plan`):** Flags destructive deletes/replaces on stateful databases/buckets and PR privilege escalations.
-- **[75 Built-in Rules Across 4 Packs](./docs/rules/README.md):**
-  - **Alchemy Core (16)** · **Cloudflare (12)** · **AWS (12)** · **GCP (35)**
+- **[78 Built-in Rules Across 4 Packs](./docs/rules/README.md):**
+  - **Alchemy Core (16)** · **Cloudflare (12)** · **AWS (12)** · **GCP (38)**
   - Every rule maps to **SOC 2 (TSC)**, **ISO/IEC 27001:2022 (Annex A)**, and **CWE**.
 - **Safe AST Autofixing (`--fix`):** Byte-span edits via `oxc-parser`, syntax-verified before writing (autofix rollback & suppression invariants formally verified with [TLA-ts](./specs/autofix-engine.tla.ts)).
 - **Formal Model Checking (`alchesec verify` via [TLA-ts](https://tla-ts.com)):** Compiles your Alchemy `InfraGraph` into `.tla.ts` state machines to exhaustively verify multi-hop attack-path reachability and concurrent deploy/rollback safety — emitting minimal counterexample traces when invariants fail.
@@ -74,7 +74,7 @@ alchemy plan | bunx alchesec analyze-plan
 | Alchemy v2 (Effect-TS) & v1 TypeScript AST | **Yes** | No | No |
 | Code-to-Infra Binding Privilege Audit (`ReadWrite` -> `ReadOnly`) | **Yes** | No | No |
 | `.alchemy/state/*.json` Secret & Encryption Hygiene | **Yes** | No | No |
-| Cloudflare + AWS + GCP + Alchemy Core Rules | **Yes ([75 rules](./docs/rules/README.md))** | HCL/TF only | HCL/CFN/K8s |
+| Cloudflare + AWS + GCP + Alchemy Core Rules | **Yes ([78 rules](./docs/rules/README.md))** | HCL/TF only | HCL/CFN/K8s |
 | Deploy-Time TypeScript / Effect Policy Guardrails | **Yes (`alchesec/policy`)** | No | No |
 | Formal TLA+ Attack-Path & Rollback Verification | **Yes (`alchesec verify`)** | No | No |
 | Built-in MCP Server for AI Coding Agents | **Yes (`alchesec mcp`)** | No | No |
@@ -172,7 +172,7 @@ export const BrandAssets = Cloudflare.R2.Bucket("BrandAssets", {
 
 ## Rule Catalog & Compliance Matrices
 
-Browse all 75 rules, SOC 2 Trust Services Criteria mappings, and ISO/IEC 27001:2022 Annex A coverage in **[docs/rules/README.md](./docs/rules/README.md)**, or inspect any rule from your terminal:
+Browse all 78 rules, SOC 2 Trust Services Criteria mappings, and ISO/IEC 27001:2022 Annex A coverage in **[docs/rules/README.md](./docs/rules/README.md)**, or inspect any rule from your terminal:
 
 ```bash
 bunx alchesec rules

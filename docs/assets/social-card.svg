@@ -43,7 +43,7 @@
   <!-- Minimal Hairline Metrics Strip -->
   <line x1="72" y1="398" x2="536" y2="398" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
 
-  <text x="72" y="434" class="sans" font-size="22" font-weight="600" fill="#f7f8f8" letter-spacing="-0.4">75 rules</text>
+  <text x="72" y="434" class="sans" font-size="22" font-weight="600" fill="#f7f8f8" letter-spacing="-0.4">78 rules</text>
   <text x="72" y="456" class="sans" font-size="13" fill="#6b7280">CF · AWS · GCP · Core</text>
 
   <line x1="224" y1="414" x2="224" y2="458" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>

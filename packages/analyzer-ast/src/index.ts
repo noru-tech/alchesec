@@ -10,13 +10,14 @@ import {
 
 export interface AstAnalyzeOptions {
   deep?: boolean;
+  stage?: string;
 }
 
 export function analyzeAlchemyProject(
   rootDir: string,
   options: AstAnalyzeOptions = {},
 ): AlchemyGraph {
-  const graph = analyzeDirectoryFast(rootDir);
+  const graph = analyzeDirectoryFast(rootDir, { stage: options.stage });
   if (options.deep) {
     enrichGraphDeep(graph);
   }

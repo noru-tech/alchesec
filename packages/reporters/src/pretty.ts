@@ -65,7 +65,7 @@ export function formatPretty(
 
   lines.push("");
   lines.push(
-    `${ansi(color, "1;35", "alchesec")} ${ansi(color, "2", `v0.3.0 · Alchemy ${result.graph.detectedVersion} · ${result.graph.filesScanned.length} file(s) · ${result.graph.resources.length} resource(s) · ${result.durationMs}ms`)}`,
+    `${ansi(color, "1;35", "alchesec")} ${ansi(color, "2", `v0.3.1 · Alchemy ${result.graph.detectedVersion} · ${result.graph.filesScanned.length} file(s) · ${result.graph.resources.length} resource(s) · ${result.durationMs}ms`)}`,
   );
   lines.push("");
 

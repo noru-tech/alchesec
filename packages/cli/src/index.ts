@@ -99,7 +99,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     else if (arg === "--no-exec") opts.noExec = true;
     else if (arg === "--model") {
       const m = argv[++i];
-      if (m === "attack-path" || m === "lifecycle" || m === "all") {
+      if (m === "attack-path" || m === "iam-escalation" || m === "lifecycle" || m === "all") {
         opts.formalModel = m;
       }
     } else if (arg === "--emit-tla") {
@@ -187,7 +187,10 @@ export async function runScan(opts: CliOptions): Promise<{ exitCode: number; res
     stage: opts.stage ?? fileConfig.stage,
   };
 
-  const graph = analyzeAlchemyProject(rootDir, { deep: mergedConfig.deep });
+  const graph = analyzeAlchemyProject(rootDir, {
+    deep: mergedConfig.deep,
+    stage: mergedConfig.stage,
+  });
   enrichGraphWithState(graph);
   if (graph.stateContext.stateResources.length > 0) {
     graph.planDiff = computeStateVsAstDiff(graph);
@@ -251,7 +254,7 @@ export async function runCli(argv: string[]): Promise<number> {
   const opts = parseCliArgs(argv);
 
   if (opts.command === "version") {
-    process.stdout.write("alchesec 0.3.0\n");
+    process.stdout.write("alchesec 0.3.1\n");
     return 0;
   }
 
@@ -265,7 +268,7 @@ Usage:
   alchesec verify [path] [options]          Formally verify attack paths & deploy safety with TLA-ts
   alchesec diff [path] [--base origin/main] Compute blast-radius & privilege escalation diff
   alchesec analyze-plan                     Analyze piped \`alchemy plan\` output from stdin
-  alchesec rules [rule-id]                  List all 75 rules or inspect one rule in detail
+  alchesec rules [rule-id]                  List all 78 rules or inspect one rule in detail
   alchesec init [path]                      Generate alchesec.config.ts
   alchesec mcp                              Start stdio MCP server for AI coding agents
 
@@ -277,7 +280,7 @@ Options:
   --fail-on <critical|high|medium|low>            Exit 1 at or above severity (default: high)
   --compliance                                    Print detailed SOC 2 & ISO 27001 control table
   --fix / --fix-dry-run                           Auto-harden safe findings in place (or preview)
-  --model <attack-path|lifecycle|all>             Formal model(s) for \`verify\` (default: all)
+  --model <attack-path|iam-escalation|lifecycle|all>  Formal model(s) for \`verify\` (default: all)
   --emit-tla [dir|-]                              Write synthesized .tla.ts model(s) to dir or stdout
   --no-exec                                       Synthesize .tla.ts without running TLA-ts checker
   -o, --output <file>                             Write report to file
@@ -355,6 +358,7 @@ export default defineConfig({
     const fileConfig = await loadConfig(rootDir);
     const graph = analyzeAlchemyProject(rootDir, {
       deep: opts.deep || fileConfig.deep,
+      stage: opts.stage ?? fileConfig.stage,
     });
     enrichGraphWithState(graph);
 

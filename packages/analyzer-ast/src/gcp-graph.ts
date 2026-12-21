@@ -330,12 +330,22 @@ function buildGcpResourceGraph(graph: AlchemyGraph): void {
     const actorSa = matchServiceAccount(member, serviceAccounts);
 
     if (kind === "storage.bucket" && actorSa) {
+      // Never map out-of-stack Alchemy state buckets onto declared application buckets
+      if (/statebucket/i.test(binding.id) || /statebucket/i.test(targetName)) {
+        continue;
+      }
       const bucket = buckets.find((b) => {
-        const bName = strProp(b.properties, "bucketName", "name") ?? "";
+        const literalBName =
+          b.properties.bucketName?.kind === "literal" && typeof b.properties.bucketName.value === "string"
+            ? b.properties.bucketName.value
+            : b.properties.name?.kind === "literal" && typeof b.properties.name.value === "string"
+              ? b.properties.name.value
+              : undefined;
         const normB = normalizeKey(b.id);
+        const normTarget = normalizeKey(targetName);
         return (
-          (bName && normalizeKey(targetName).includes(normalizeKey(bName))) ||
-          normalizeKey(binding.id).startsWith(normB)
+          (literalBName && normTarget.length > 0 && normTarget.includes(normalizeKey(literalBName))) ||
+          (normB.length > 0 && normalizeKey(binding.id).startsWith(normB))
         );
       });
       if (bucket) {
@@ -343,10 +353,14 @@ function buildGcpResourceGraph(graph: AlchemyGraph): void {
       }
     } else if (kind === "secretmanager.secret" && actorSa) {
       const secret = secrets.find((s) => {
-        const sId = strProp(s.properties, "secretId", "name") ?? "";
+        const literalSId =
+          s.properties.secretId?.kind === "literal" && typeof s.properties.secretId.value === "string"
+            ? s.properties.secretId.value
+            : undefined;
+        const normS = normalizeKey(s.id);
         return (
-          (sId && normalizeKey(targetName).includes(normalizeKey(sId))) ||
-          normalizeKey(binding.id).includes(normalizeKey(s.id))
+          (literalSId && normalizeKey(targetName).includes(normalizeKey(literalSId))) ||
+          (normS.length > 0 && normalizeKey(binding.id).startsWith(normS))
         );
       });
       if (secret) {

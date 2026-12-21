@@ -26,6 +26,7 @@ const FALLBACK_SECRET_RE =
   /(?:(?:process\.env|Bun\.env|env)\.([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_SECRET|DATABASE_URL|AUTH_KEY))\s*(?:\?\?|\|\|)\s*["'`]([^"'`\n]{6,})["'`]|Config\.(?:redacted|Redacted|string|String)\s*\(\s*["']([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY|SIGNING_KEY|WEBHOOK_SECRET|DATABASE_URL|AUTH_KEY))["']\s*\)\.pipe\s*\([^)]{0,120}withDefault\s*\(\s*["'`]([^"'`\n]{6,})["'`])/g;
 
 const NON_SECRET_SUFFIX_RE = /(?:_KID|_KEY_ID|_PUBLIC_KEY|_HEADER|_NAME|_LABEL|_URL_BASE)$/i;
+const SECRET_IDENTIFIER_KEY_RE = /^(?:secretId|secretName|secretRef|secretKeyRef|secretPath|secretArn)$/i;
 
 const DISABLED_TLS_RE = /\brejectUnauthorized\s*:\s*false\b|\bsslmode\s*=\s*disable\b/gi;
 
@@ -91,7 +92,7 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
           const isPublicAccessKeyId =
             /(?:access[_-]?key[_-]?id|awsaccesskeyid)$/i.test(key) &&
             /^AKIA[0-9A-Z]{16}$/.test(str);
-          if (isPublicAccessKeyId) return;
+          if (isPublicAccessKeyId || SECRET_IDENTIFIER_KEY_RE.test(key)) return;
           const matchesValue = LITERAL_SECRET_VALUE_RE.test(str);
           const matchesKey =
             SECRET_KEY_RE.test(key) &&

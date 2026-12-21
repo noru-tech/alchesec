@@ -28,4 +28,4 @@ If this configuration is intentional, add an inline suppression comment with an 
 // alchesec-ignore AWS-RDS-001: <explain why this exception is acceptable>
 ```
 
-[← Back to all 75 rules](./README.md)
+[← Back to all 78 rules](./README.md)

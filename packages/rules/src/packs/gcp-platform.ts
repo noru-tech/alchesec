@@ -1072,12 +1072,12 @@ export const GCP_PLATFORM_RULES: SecurityRule[] = [
 
   defineRule({
     id: "GCP-NET-004",
-    title: "GCP Cloud NAT Router missing NAT logging",
+    title: "GCP Cloud NAT Router missing NAT logging or mixes untrusted and core subnets",
     description:
-      "Cloud Router NAT gateways should enable `logConfig: { enable: true }` to retain outbound connection logs for forensics and egress auditing.",
+      "Cloud Router NAT gateways should enable `logConfig: { enable: true }` for outbound forensics, and untrusted/sandbox subnets should not share a NAT router/IP with core DMZ or backend subnets.",
     severity: "low",
     provider: "gcp",
-    compliance: { soc2: ["CC7.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
+    compliance: { soc2: ["CC7.2", "CC6.6"], iso27001: ["A.8.15", "A.8.22"], cwe: ["CWE-778"] },
     evaluate(graph) {
       const findings: Finding[] = [];
       for (const res of graph.resources) {
@@ -1087,19 +1087,32 @@ export const GCP_PLATFORM_RULES: SecurityRule[] = [
 
         for (const nat of nats) {
           if (nat.kind !== "object" || !nat.properties) continue;
+          const issues: string[] = [];
           const logCfg = getObjectProp(nat.properties, "logConfig");
-          if (logCfg && getBoolProp(logCfg, "enable") === true) continue;
+          if (!logCfg || getBoolProp(logCfg, "enable") !== true) {
+            issues.push("missing `logConfig: { enable: true }`");
+          }
+
+          const rawNat = JSON.stringify(nat.properties).toLowerCase();
+          const hasUntrusted = /untrusted|sandbox/.test(rawNat);
+          const hasCore = /\bdmz\b|\bbackend\b|\bcore\b/.test(rawNat);
+          if (hasUntrusted && hasCore) {
+            issues.push("shares one NAT router/IP between untrusted/sandbox and core/DMZ subnets");
+          }
+
+          if (issues.length === 0) continue;
 
           findings.push({
             ruleId: "GCP-NET-004",
-            title: "GCP Cloud NAT Router missing NAT logging",
+            title: "GCP Cloud NAT Router missing NAT logging or mixes untrusted and core subnets",
             severity: "low",
             provider: "gcp",
             resourceId: res.id,
-            message: `Compute.Router "${res.id}" configures a Cloud NAT entry without \`logConfig: { enable: true }\`.`,
-            remediation: 'Enable `logConfig: { enable: true, filter: "ALL" }` (or `"ERRORS_ONLY"`) on Cloud NAT.',
+            message: `Compute.Router "${res.id}" has Cloud NAT hardening gaps: ${issues.join("; ")}.`,
+            remediation:
+              'Enable `logConfig: { enable: true, filter: "ALL" }` and dedicate a separate NAT router/IP for untrusted/sandbox subnets.',
             docsUrl: ruleDocsUrl("GCP-NET-004"),
-            compliance: { soc2: ["CC7.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
+            compliance: { soc2: ["CC7.2", "CC6.6"], iso27001: ["A.8.15", "A.8.22"], cwe: ["CWE-778"] },
             span: res.source,
           });
         }
@@ -1273,6 +1286,211 @@ export const GCP_PLATFORM_RULES: SecurityRule[] = [
           docsUrl: ruleDocsUrl("GCP-SCHED-001"),
           compliance: { soc2: ["CC6.1", "CC6.7"], iso27001: ["A.8.24", "A.5.15"], cwe: ["CWE-306"] },
           span: res.source,
+        });
+      }
+      return findings;
+    },
+  }),
+
+  // === Artifact Registry, Secret Manager & IAP ===
+
+  defineRule({
+    id: "GCP-AR-001",
+    title: "GCP Artifact Registry repository allows public access or lacks removal protection",
+    description:
+      "Production Artifact Registry repositories hold container images and release artifacts; they must block public IAM principals (`allUsers`) and enable `RemovalPolicy.protect()` / `retain()`.",
+    severity: "high",
+    provider: "gcp",
+    compliance: { soc2: ["CC6.1", "A1.2"], iso27001: ["A.8.8", "A.8.13"], cwe: ["CWE-284"] },
+    evaluate(graph, config) {
+      const findings: Finding[] = [];
+      const repos = graph.resources.filter(
+        (r) => r.resourceType === "gcp:artifactregistry:repository",
+      );
+      const iamBindings = graph.resources.filter((r) => r.resourceType === "gcp:iam:binding");
+
+      for (const repo of repos) {
+        const issues: string[] = [];
+        if (isProdContext(repo, graph, config)) {
+          const policy = getStringProp(repo.properties, "removalPolicy")?.toLowerCase();
+          if (policy !== "protect" && policy !== "retain") {
+            issues.push("missing `RemovalPolicy.protect()` / `retain()`");
+          }
+        }
+
+        const repoIdLower = repo.id.toLowerCase();
+        const hasPublicIam = iamBindings.some((b) => {
+          const kind = (getStringProp(b.properties, "kind") ?? "").toLowerCase();
+          if (kind !== "artifactregistry.repository") return false;
+          const member = b.properties.member?.raw ?? getStringProp(b.properties, "member") ?? "";
+          if (!/\ballUsers\b|\ballAuthenticatedUsers\b/.test(member)) return false;
+          return b.id.toLowerCase().includes(repoIdLower) || repos.length === 1;
+        });
+        if (hasPublicIam) {
+          issues.push("grants public IAM access (`allUsers` / `allAuthenticatedUsers`)");
+        }
+
+        if (issues.length === 0) continue;
+
+        findings.push({
+          ruleId: "GCP-AR-001",
+          title: "GCP Artifact Registry repository allows public access or lacks removal protection",
+          severity: "high",
+          provider: "gcp",
+          resourceId: repo.id,
+          message: `ArtifactRegistry.Repository "${repo.id}" has hardening gaps: ${issues.join("; ")}.`,
+          remediation:
+            "Pipe production Artifact Registry repositories with `RemovalPolicy.protect()` / `retain()` and restrict IAM bindings to dedicated deploy/runtime service accounts.",
+          docsUrl: ruleDocsUrl("GCP-AR-001"),
+          compliance: { soc2: ["CC6.1", "A1.2"], iso27001: ["A.8.8", "A.8.13"], cwe: ["CWE-284"] },
+          span: repo.source,
+        });
+      }
+      return findings;
+    },
+  }),
+
+  defineRule({
+    id: "GCP-SM-001",
+    title: "GCP Secret Manager secret lacks removal protection or writes secret payload into unencrypted state",
+    description:
+      "Production `SecretManager.Secret` containers should be protected with `RemovalPolicy.protect()` / `retain()`, and `SecretManager.SecretVersion` / `SQL.User` should not declare raw secret payloads when the Alchemy stack lacks state encryption.",
+    severity: "high",
+    provider: "gcp",
+    compliance: { soc2: ["CC6.1", "A1.2"], iso27001: ["A.8.24", "A.8.13"], cwe: ["CWE-312"] },
+    evaluate(graph, config) {
+      const findings: Finding[] = [];
+      const stackHasEncryption = graph.stacks.some((s) => s.hasStateEncryption);
+
+      for (const res of graph.resources) {
+        if (res.resourceType === "gcp:secretmanager:secret") {
+          if (!isProdContext(res, graph, config)) continue;
+          const policy = getStringProp(res.properties, "removalPolicy")?.toLowerCase();
+          if (policy !== "protect" && policy !== "retain") {
+            findings.push({
+              ruleId: "GCP-SM-001",
+              title: "GCP Secret Manager secret lacks removal protection or writes secret payload into unencrypted state",
+              severity: "high",
+              provider: "gcp",
+              resourceId: res.id,
+              message: `SecretManager.Secret "${res.id}" lacks \`RemovalPolicy.protect()\` / \`retain()\` in production.`,
+              remediation:
+                "Protect production secrets with `.pipe(RemovalPolicy.protect())` (or `retain()`) so stack refactors cannot delete live credentials.",
+              docsUrl: ruleDocsUrl("GCP-SM-001"),
+              compliance: { soc2: ["CC6.1", "A1.2"], iso27001: ["A.8.24", "A.8.13"], cwe: ["CWE-312"] },
+              span: res.source,
+            });
+          }
+        } else if (
+          (res.resourceType === "gcp:secretmanager:secret-version" ||
+            res.resourceType === "gcp:sql:user") &&
+          !stackHasEncryption
+        ) {
+          const hasSecretPayload = Boolean(
+            res.properties.secretData ||
+              res.properties.payload ||
+              res.properties.password,
+          );
+          if (!hasSecretPayload) continue;
+
+          findings.push({
+            ruleId: "GCP-SM-001",
+            title: "GCP Secret Manager secret lacks removal protection or writes secret payload into unencrypted state",
+            severity: "high",
+            provider: "gcp",
+            resourceId: res.id,
+            message: `${res.resourceType} "${res.id}" declares a secret payload/password in an Alchemy stack without \`StateEncryption\`, persisting credentials into state.`,
+            remediation:
+              "Manage secret values out-of-band (`gcloud secrets versions add` / `gcloud sql users set-password`) or enable Alchemy `StateEncryption`.",
+            docsUrl: ruleDocsUrl("GCP-SM-001"),
+            compliance: { soc2: ["CC6.1", "A1.2"], iso27001: ["A.8.24", "A.8.13"], cwe: ["CWE-312"] },
+            span: res.source,
+          });
+        }
+      }
+      return findings;
+    },
+  }),
+
+  defineRule({
+    id: "GCP-IAP-001",
+    title: "GCP admin backend missing Identity-Aware Proxy (IAP) or IAP Cloud Run wiring misconfigured",
+    description:
+      "Admin Load Balancer backend services should enable Identity-Aware Proxy (`iapEnabled: true`), and IAP-fronted Cloud Run services must disable unauthenticated invocation (`invokerIamDisabled: false`) and grant `roles/run.invoker` to `gcp-sa-iap`.",
+    severity: "high",
+    provider: "gcp",
+    compliance: { soc2: ["CC6.1", "CC6.6"], iso27001: ["A.5.15", "A.8.20"], cwe: ["CWE-306"] },
+    evaluate(graph) {
+      const findings: Finding[] = [];
+      const runById = new Map(
+        graph.resources
+          .filter((r) => r.resourceType === "gcp:cloudrun:service")
+          .map((r) => [r.id, r]),
+      );
+      const iamBindings = graph.resources.filter((r) => r.resourceType === "gcp:iam:binding");
+
+      for (const backend of graph.resources) {
+        if (backend.resourceType !== "gcp:compute:backend-service") continue;
+        const isAdmin = /admin/i.test(backend.id);
+        const iapEnabled = getBoolProp(backend.properties, "iapEnabled") === true;
+
+        if (isAdmin && !iapEnabled) {
+          findings.push({
+            ruleId: "GCP-IAP-001",
+            title: "GCP admin backend missing Identity-Aware Proxy (IAP) or IAP Cloud Run wiring misconfigured",
+            severity: "high",
+            provider: "gcp",
+            resourceId: backend.id,
+            message: `Admin BackendService "${backend.id}" does not enable Identity-Aware Proxy (\`iapEnabled: true\`).`,
+            remediation: "Set `iapEnabled: true` on admin Load Balancer backends and grant `roles/run.invoker` to `gcp-sa-iap`.",
+            docsUrl: ruleDocsUrl("GCP-IAP-001"),
+            compliance: { soc2: ["CC6.1", "CC6.6"], iso27001: ["A.5.15", "A.8.20"], cwe: ["CWE-306"] },
+            span: backend.source,
+          });
+          continue;
+        }
+
+        if (!iapEnabled) continue;
+
+        const targetEdge = graph.bindings.find(
+          (b) => b.fromResourceId === backend.id && runById.has(b.toResourceId),
+        );
+        const targetRun = targetEdge ? runById.get(targetEdge.toResourceId) : undefined;
+        if (!targetRun) continue;
+
+        const issues: string[] = [];
+        if (getBoolProp(targetRun.properties, "invokerIamDisabled") === true) {
+          issues.push(`target Cloud Run service "${targetRun.id}" sets \`invokerIamDisabled: true\` (bypasses IAP IAM enforcement)`);
+        }
+        const hasIapInvoker = iamBindings.some((b) => {
+          const kind = (getStringProp(b.properties, "kind") ?? "").toLowerCase();
+          const role = (getStringProp(b.properties, "role") ?? "").toLowerCase();
+          const member = (b.properties.member?.raw ?? getStringProp(b.properties, "member") ?? "").toLowerCase();
+          return (
+            kind === "run.service" &&
+            role === "roles/run.invoker" &&
+            member.includes("gcp-sa-iap") &&
+            b.id.toLowerCase().includes(targetRun.id.toLowerCase())
+          );
+        });
+        if (!hasIapInvoker) {
+          issues.push(`missing \`roles/run.invoker\` IAM grant for \`gcp-sa-iap\` on "${targetRun.id}"`);
+        }
+
+        if (issues.length === 0) continue;
+
+        findings.push({
+          ruleId: "GCP-IAP-001",
+          title: "GCP admin backend missing Identity-Aware Proxy (IAP) or IAP Cloud Run wiring misconfigured",
+          severity: "high",
+          provider: "gcp",
+          resourceId: targetRun.id,
+          message: `IAP wiring gap for "${backend.id}" -> "${targetRun.id}": ${issues.join("; ")}.`,
+          remediation:
+            "Set `invokerIamDisabled: false` on IAP-fronted Cloud Run services and grant `roles/run.invoker` to `service-<projectNumber>@gcp-sa-iap.iam.gserviceaccount.com`.",
+          docsUrl: ruleDocsUrl("GCP-IAP-001"),
+          compliance: { soc2: ["CC6.1", "CC6.6"], iso27001: ["A.5.15", "A.8.20"], cwe: ["CWE-306"] },
+          span: targetRun.source,
         });
       }
       return findings;

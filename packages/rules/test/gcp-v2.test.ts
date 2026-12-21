@@ -276,18 +276,106 @@ export const stack = Effect.gen(function* () {
 `;
 
     const graph = analyzeAlchemySnippet(code, "takeover.ts");
-    const report = await runFormalVerification(graph, { mode: "attack-path" });
+    const report = await runFormalVerification(graph, { mode: "iam-escalation" });
     expect(report.tlaAvailable).toBe(true);
-    const attack = report.models[0]!;
-    expect(attack.status).toBe("violated");
-    expect(attack.violatedInvariantName).toBe("noDeployIdentityTakeover");
-    expect(attack.trace.length).toBe(5);
-    expect(attack.trace.map((s) => s.action)).toEqual([
+    const iam = report.models[0]!;
+    expect(iam.kind).toBe("iam-escalation");
+    expect(iam.status).toBe("violated");
+    expect(iam.violatedInvariantName).toBe("noDeployIdentityTakeover");
+    expect(iam.trace.length).toBe(5);
+    expect(iam.trace.map((s) => s.action)).toEqual([
       undefined,
       "exploitPublicIngress_ServiceApi",
       "lateralMove_ServiceApi_to_AccountApp",
       "lateralMove_AccountApp_to_AccountProvisioner",
       "lateralMove_AccountProvisioner_to_AccountInfraDeploy",
     ]);
+  });
+
+  test("preserves short exported module builders, skips out-of-stack state buckets, expands filtered secret arrays, and detects GCP-AR-001, GCP-SM-001, GCP-IAP-001, and NAT mixing", () => {
+    const code = `
+import { ArtifactRegistry, Compute, IAM, Run, SecretManager, Storage } from "@alchemy.run/gcp";
+import { Effect } from "effect";
+
+const SECRET_IDS = ["API_SECRET_A", "API_SECRET_B", "API_SECRET_C"] as const;
+const SCHEDULER_SECRETS = ["API_SECRET_A"] as const;
+export function declaredSecretIds() {
+  return SECRET_IDS.filter((id) => id.length > 0);
+}
+
+// Short exported module builder (<600 chars, >=2 params, contains IAM.Member) must NOT be deferred!
+export const registry = (settings: unknown, accounts: { deployer: { email: string } }) =>
+  Effect.gen(function* () {
+    const repo = yield* ArtifactRegistry.Repository("Images", { repositoryId: "images", format: "DOCKER" });
+    yield* IAM.Member("ImagesPublic", {
+      kind: "artifactregistry.repository",
+      name: repo.name,
+      role: "roles/artifactregistry.reader",
+      member: "allUsers",
+    });
+    return repo;
+  });
+
+export const stack = Effect.gen(function* () {
+  yield* IAM.ServiceAccount("AccountInfraPlan", { accountId: "infra-plan" });
+  yield* IAM.ServiceAccount("AccountScheduler", { accountId: "scheduler" });
+  yield* Storage.Bucket("BucketAuditor", { bucketName: name, uniformBucketLevelAccess: true, publicAccessPrevention: "enforced", versioning: true });
+  yield* IAM.Member("StateBucketObjectAdminInfraPlan", {
+    kind: "storage.bucket",
+    name: stateBucketName(projectId),
+    role: "roles/storage.objectAdmin",
+    member: \`serviceAccount:\${accounts.infraPlan.email}\`,
+  });
+
+  yield* Effect.forEach(declaredSecretIds(), (secretId) =>
+    Effect.gen(function* () {
+      const secret = yield* SecretManager.Secret(\`Secret\${logicalId(secretId)}\`, { secretId });
+      if (SCHEDULER_SECRETS.includes(secretId)) {
+        yield* IAM.Member(\`Secret\${logicalId(secretId)}AccessorScheduler\`, {
+          kind: "secretmanager.secret",
+          name: secret.name,
+          role: "roles/secretmanager.secretAccessor",
+          member: \`serviceAccount:\${accounts.scheduler.email}\`,
+        });
+      }
+    }),
+  );
+
+  yield* SecretManager.SecretVersion("PlaintextSecretVal", { secretData: "plaintext_value_123456" });
+
+  yield* Run.Service("ServiceAdmin", {
+    ingress: "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER",
+    invokerIamDisabled: true,
+    defaultUriDisabled: true,
+    template: { serviceAccount: accounts.scheduler.email, containers: [{ image: "gcr.io/org/admin@sha256:0000000000000000000000000000000000000000000000000000000000000000" }] },
+  });
+  yield* ServerlessBackendService("PlatformBackendAdmin", { iapEnabled: true, securityPolicy: "waf" });
+
+  yield* Compute.Router("SharedNatRouter", {
+    nats: [{
+      name: "shared-nat",
+      logConfig: { enable: true },
+      subnetworks: [{ name: "noru-dmz" }, { name: "noru-sandbox-untrusted" }],
+    }],
+  });
+});
+`;
+
+    const graph = analyzeAlchemySnippet(code, "gcp-v3.ts");
+    expect(graph.resources.some((r) => r.resourceType === "gcp:artifactregistry:repository" && r.id === "Images")).toBe(true);
+    expect(graph.resources.filter((r) => r.resourceType === "gcp:secretmanager:secret").length).toBe(3);
+    expect(graph.bindings.some((b) => b.fromResourceId === "AccountInfraPlan" && b.toResourceId === "BucketAuditor")).toBe(false);
+
+    const res = evaluateRules(graph, ALL_RULES, { stage: "prod" });
+    const ruleIds = new Set(res.activeFindings.map((f) => f.ruleId));
+    // secretId on SecretManager.Secret containers must NOT trigger ALC-SEC-001 (only PlaintextSecretVal's secretData should)
+    const sec001Resources = res.activeFindings
+      .filter((f) => f.ruleId === "ALC-SEC-001")
+      .map((f) => f.resourceId);
+    expect(sec001Resources).toEqual(["PlaintextSecretVal"]);
+    expect(ruleIds.has("GCP-AR-001")).toBe(true);
+    expect(ruleIds.has("GCP-SM-001")).toBe(true);
+    expect(ruleIds.has("GCP-IAP-001")).toBe(true);
+    expect(ruleIds.has("GCP-NET-004")).toBe(true);
   });
 });

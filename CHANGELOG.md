@@ -2,6 +2,20 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.3.1] - 2026-12-21
+
+### Added
+- 3 new GCP production rules (75 → 78 total): `GCP-AR-001` (Artifact Registry public access & removal protection), `GCP-SM-001` (Secret Manager removal protection & unencrypted secret payloads), and `GCP-IAP-001` (admin backend IAP + `invokerIamDisabled: false` + `gcp-sa-iap` invoker verification).
+- Enhanced `GCP-NET-004` to flag Cloud NAT routers sharing one NAT gateway/IP between untrusted/sandbox and core/DMZ subnets.
+- Dedicated `iam-escalation` (`alchemy-iam-escalation.tla.ts`) model in `alchesec verify` (`--model iam-escalation`, also included in `all`) so `noDeployIdentityTakeover` is proved/disproved with its full multi-hop trace independently of `noUnauthenticatedDataCompromise`.
+- Stage-aware extraction (`--stage <stage>`): binds `settings` from project `STAGES` config maps and evaluates stage-conditional `connectorProjectId` IAM filtering.
+
+### Fixed
+- Never defer exported module builders (e.g., short `export const registry = (settings, accounts) => ...`) in `deferredHelperNodes`.
+- Fixed out-of-stack state bucket IAM bindings (`StateBucketObjectAdminInfraPlan`) falsely attaching to declared buckets in `gcp-graph.ts`.
+- Expanded array-filtering helper loops (e.g. `declaredSecretIds(settings)` wrapping `SECRET_IDS.filter(...)`) and `Array.includes(...)` conditionals inside loops, and exempted secret-container identifier keys (`secretId`, `secretName`, `secretRef`) from `ALC-SEC-001`.
+- Made `noUnauthenticatedDataCompromise` TLA-ts remediation wording cloud-agnostic (Workers / Cloud Run / Lambda).
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

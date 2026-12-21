@@ -16,6 +16,7 @@ export function extractFileToGraph(
   source: string,
   graph: AlchemyGraph,
   projectCtx?: ProjectExtractionContext,
+  stage?: string,
 ): void {
   extractFileToGraphWithParser(
     filePath,
@@ -23,6 +24,7 @@ export function extractFileToGraph(
     graph,
     (fp, src) => parseSync(fp, src),
     projectCtx,
+    stage,
   );
 }
 
@@ -99,7 +101,10 @@ export function createEmptyGraph(rootDir: string): AlchemyGraph {
   return createEmptyGraphRaw(resolve(rootDir));
 }
 
-export function analyzeDirectoryFast(rootDir: string): AlchemyGraph {
+export function analyzeDirectoryFast(
+  rootDir: string,
+  options: { stage?: string } = {},
+): AlchemyGraph {
   const graph = createEmptyGraph(rootDir);
   const files = discoverTypeScriptFiles(rootDir);
   const projectCtx = createProjectExtractionContext();
@@ -107,7 +112,7 @@ export function analyzeDirectoryFast(rootDir: string): AlchemyGraph {
 
   const relevantFiles: Array<{ filePath: string; content: string }> = [];
 
-  // Pass 1: collect cross-file constants & RemovalPolicy combinators across the project
+  // Pass 1: collect cross-file constants, stage configs & RemovalPolicy combinators across the project
   for (const filePath of files) {
     const content = readFileSync(filePath, "utf8");
     const looksRelevant =
@@ -125,7 +130,7 @@ export function analyzeDirectoryFast(rootDir: string): AlchemyGraph {
   for (const { filePath, content } of relevantFiles) {
     graph.filesScanned.push(filePath);
     graph.fileContents[filePath] = content;
-    extractFileToGraph(filePath, content, graph, projectCtx);
+    extractFileToGraph(filePath, content, graph, projectCtx, options.stage);
   }
 
   // Pass 3: merge companion settings, propagate stack RemovalPolicy, and build GCP resource/SA graph

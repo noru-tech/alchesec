@@ -22,12 +22,14 @@ interface AstNode {
 export interface ProjectExtractionContext {
   constValues: Map<string, PropertyValue>;
   removalPolicyHelpers: Map<string, "retain" | "protect">;
+  stageConfigs: Map<string, PropertyValue>;
 }
 
 export function createProjectExtractionContext(): ProjectExtractionContext {
   return {
     constValues: new Map(),
     removalPolicyHelpers: new Map(),
+    stageConfigs: new Map(),
   };
 }
 
@@ -518,11 +520,38 @@ function extractPropertyValue(
           return { kind: "literal", value: toPascalCase(s), raw, span };
         }
       }
+      if (lower === "logicalid" && args.length >= 1 && isAstNode(args[0])) {
+        const argVal = extractPropertyValue(args[0], { ...ctx, depth: ctx.depth + 1 });
+        const s = propValToDisplayString(argVal);
+        if (s !== undefined) {
+          return { kind: "literal", value: toPascalCase(s.toLowerCase()), raw, span };
+        }
+      }
       if (lower === "servicelogicalid" && args.length >= 1 && isAstNode(args[0])) {
         const argVal = extractPropertyValue(args[0], { ...ctx, depth: ctx.depth + 1 });
         const s = propValToDisplayString(argVal);
         if (s !== undefined) {
           return { kind: "literal", value: `Service${toPascalCase(s)}`, raw, span };
+        }
+      }
+      // Support `CONST_ARRAY.includes(val)` inside expanded loops (e.g. `SCHEDULER_SECRETS.includes(secretId)`)
+      if (
+        node.callee.type === "MemberExpression" &&
+        !node.callee.computed &&
+        isAstNode(node.callee.object) &&
+        isAstNode(node.callee.property) &&
+        node.callee.property.type === "Identifier" &&
+        node.callee.property.name === "includes" &&
+        args.length >= 1 &&
+        isAstNode(args[0])
+      ) {
+        const arrVal = extractPropertyValue(node.callee.object, { ...ctx, depth: ctx.depth + 1 });
+        const needleVal = extractPropertyValue(args[0], { ...ctx, depth: ctx.depth + 1 });
+        if (arrVal.kind === "array" && arrVal.items && needleVal.kind === "literal") {
+          const found = arrVal.items.some(
+            (item) => item.kind === "literal" && item.value === needleVal.value,
+          );
+          return { kind: "literal", value: found, raw, span };
         }
       }
       // Evaluate local pure object/value helpers (e.g. `settingsOf(spec, settings)`, `declaredVpcAccess(spec.networkTier)`)
@@ -940,6 +969,19 @@ export function collectProjectContextFromFile(
           if (isExported) {
             projectCtx.constValues.set(decl.id.name, val);
           }
+          // Capture stage config maps (e.g. `const STAGES = { production: { ... }, staging: { ... } }`)
+          if (
+            val.kind === "object" &&
+            val.properties &&
+            /stages?/i.test(decl.id.name) &&
+            Object.keys(val.properties).some((k) => /^(prod|production|staging|dev)$/i.test(k))
+          ) {
+            for (const [stageKey, stageObj] of Object.entries(val.properties)) {
+              if (stageObj.kind === "object") {
+                projectCtx.stageConfigs.set(stageKey.toLowerCase(), stageObj);
+              }
+            }
+          }
         }
       }
     }
@@ -1053,6 +1095,22 @@ function resolveIterableItems(
     if (unwrapped.name === "projectRoles" && ctx.constEnv.has("PROJECT_ROLES")) {
       const roles = ctx.constEnv.get("PROJECT_ROLES");
       if (roles?.kind === "array" && roles.items) {
+        const settingsVal = ctx.constEnv.get("settings");
+        const hasConnectorProject = Boolean(
+          settingsVal?.kind === "object" &&
+            settingsVal.properties?.connectorProjectId?.kind === "literal" &&
+            typeof settingsVal.properties.connectorProjectId.value === "string" &&
+            settingsVal.properties.connectorProjectId.value.length > 0,
+        );
+        if (hasConnectorProject && source.includes("connectorProjectId")) {
+          // Stage isolates provisioner grants into a separate connector project
+          return roles.items.filter((item) => {
+            if (item.kind !== "array" || !item.items) return true;
+            const roleStr = propValToDisplayString(item.items[1])?.toLowerCase() ?? "";
+            const keyStr = propValToDisplayString(item.items[0])?.toLowerCase() ?? "";
+            return !(keyStr === "provisioner" && roleStr === "roles/iam.serviceaccountadmin");
+          });
+        }
         return roles.items;
       }
     }
@@ -1097,6 +1155,7 @@ export function extractFileToGraphWithParser(
   graph: AlchemyGraph,
   parseFn: SourceParserFn,
   projectCtx?: ProjectExtractionContext,
+  targetStage?: string,
 ): void {
   const parsed = parseFn(filePath, source);
   const program = parsed.program as unknown as AstNode;
@@ -1109,6 +1168,17 @@ export function extractFileToGraphWithParser(
   }
 
   const baseConstEnv = new Map<string, PropertyValue>(projectCtx?.constValues ?? []);
+  // Bind `settings` to the matching stage config when `--stage <stage>` (or default production) is present in `STAGES`
+  if (projectCtx && projectCtx.stageConfigs.size > 0) {
+    const requested = (targetStage ?? "production").toLowerCase();
+    const stageObj =
+      projectCtx.stageConfigs.get(requested) ??
+      (requested === "prod" ? projectCtx.stageConfigs.get("production") : undefined) ??
+      (requested === "production" ? projectCtx.stageConfigs.get("prod") : undefined);
+    if (stageObj) {
+      baseConstEnv.set("settings", stageObj);
+    }
+  }
   const removalHelpers = new Map<string, "retain" | "protect">(
     projectCtx?.removalPolicyHelpers ?? [],
   );
@@ -1144,6 +1214,12 @@ export function extractFileToGraphWithParser(
         const entriesMatch = /Object\.entries\s*\(\s*([A-Za-z0-9_]+)\s*\)/.exec(text);
         if (entriesMatch?.[1] && !arrayHelpers.has(fnName)) {
           arrayHelpers.set(fnName, { backingConst: entriesMatch[1], shape: "entries" });
+        } else {
+          // Recognize array-filtering wrappers like `export function declaredSecretIds(...) { return SECRET_IDS.filter(...) }`
+          const filterMatch = /\breturn\s+([A-Z][A-Z0-9_]+)\s*\.(?:filter|map|slice)\s*\(/.exec(text);
+          if (filterMatch?.[1] && !arrayHelpers.has(fnName)) {
+            arrayHelpers.set(fnName, { backingConst: filterMatch[1], shape: "array" });
+          }
         }
       }
     }
@@ -1208,17 +1284,47 @@ export function extractFileToGraphWithParser(
     }
   });
 
-  const MAX_LOOP_ITEMS = 64;
-  // Track local helper functions declared inside scopes (e.g. `const grantOnProject = (projectName, key, role) => IAM.Member(...)`)
-  // so loop expansions calling them expand with bound arguments instead of emitting a single unexpanded resource!
+  const MAX_LOOP_ITEMS = 128;
+  // Collect exported top-level VariableDeclarators and locally-called function names so we NEVER defer
+  // exported module builders (like `export const registry = (settings, accounts) => ...`) that are called from other files!
+  const exportedDeclarators = new Set<AstNode>();
+  for (const rawStmt of topStmts) {
+    if (
+      isAstNode(rawStmt) &&
+      rawStmt.type === "ExportNamedDeclaration" &&
+      isAstNode(rawStmt.declaration) &&
+      rawStmt.declaration.type === "VariableDeclaration" &&
+      Array.isArray(rawStmt.declaration.declarations)
+    ) {
+      for (const decl of rawStmt.declaration.declarations) {
+        if (isAstNode(decl)) exportedDeclarators.add(decl);
+      }
+    }
+  }
+  const locallyCalledNames = new Set<string>();
+  walkAst(program, (n) => {
+    if (
+      n.type === "CallExpression" &&
+      isAstNode(n.callee) &&
+      n.callee.type === "Identifier" &&
+      typeof n.callee.name === "string"
+    ) {
+      locallyCalledNames.add(n.callee.name);
+    }
+  });
+
+  // Track non-exported local helper functions that are actually invoked inside this file
+  // (e.g. `const grantOnProject = (projectName, key, role) => IAM.Member(...)`)
   const scopedResourceHelpers = new Map<string, AstNode>();
   const deferredHelperNodes = new Set<AstNode>();
   walkAst(program, (n) => {
     if (
       n.type === "VariableDeclarator" &&
+      !exportedDeclarators.has(n) &&
       isAstNode(n.id) &&
       n.id.type === "Identifier" &&
       typeof n.id.name === "string" &&
+      locallyCalledNames.has(n.id.name) &&
       isAstNode(n.init)
     ) {
       const init = unwrapExpr(n.init);
@@ -1228,7 +1334,6 @@ export function extractFileToGraphWithParser(
             ? source.slice(init.start, init.end)
             : "";
         if (/\bIAM\.Member\s*\(|\bRun\.Service\s*\(|\bStorage\.Bucket\s*\(|\bCompute\./.test(fnText)) {
-          // Only defer small single-resource wrapper helpers called from loops (not top-level exported module builders)
           const params = Array.isArray(init.params) ? init.params : [];
           if (params.length >= 2 && fnText.length < 600) {
             scopedResourceHelpers.set(n.id.name, init);
