@@ -448,4 +448,43 @@ export default Alchemy.Stack(
     expect(parsed.models[0]?.status).toBe("proved");
     expect(parsed.models[0]?.assumptions.some((a) => a.includes("PublicApi"))).toBe(true);
   });
+
+  test("issue #27: proves attack-path when Cloudflare Worker is guarded via v2 access prop", async () => {
+    const code = `
+import * as Alchemy from "alchemy";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Effect from "effect/Effect";
+import { protect } from "alchemy/RemovalPolicy";
+
+export const Bucket = Cloudflare.R2.Bucket("Bucket", {}).pipe(protect());
+
+export default Alchemy.Stack(
+  "access-guarded",
+  {
+    stage: "prod",
+    providers: Cloudflare.providers(),
+    state: Cloudflare.state(),
+  },
+  Effect.gen(function* () {
+    const api = yield* Cloudflare.Worker(
+      "Api",
+      {
+        main: import.meta.url,
+        access: { policies: [{ decision: "allow", include: [{ email: { email: "dev@example.com" } }] }] },
+      },
+      Effect.gen(function* () {
+        const bucket = yield* Cloudflare.R2.ReadWriteBucket(Bucket);
+        return { fetch: Effect.succeed(new Response("ok")) };
+      }),
+    );
+    return { api };
+  }),
+);
+`;
+    const graph = analyzeAlchemySnippet(code, "access-guarded.run.ts");
+    const report = await runFormalVerification(graph);
+    expect(report.tlaAvailable).toBe(true);
+    expect(report.allProved).toBe(true);
+    expect(report.totalViolations).toBe(0);
+  });
 });

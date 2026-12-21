@@ -424,8 +424,131 @@ function buildGcpResourceGraph(graph: AlchemyGraph): void {
   }
 }
 
+const PERMISSIVE_ACCESS_POLICY_RE =
+  /decision\s*:\s*["']bypass["']|everyone\s*:\s*(?:true|\{\s*\})|emailDomain\s*:\s*["']\*["']|email_domain\s*:\s*\{\s*domain\s*:\s*["']\*["']\s*\}/i;
+
+function hasPermissiveAccessPolicyValue(val: PropertyValue | undefined): boolean {
+  if (!val) return false;
+  if (val.kind === "object" && val.properties) {
+    const decision = val.properties.decision;
+    if (
+      decision?.kind === "literal" &&
+      typeof decision.value === "string" &&
+      decision.value.toLowerCase() === "bypass"
+    ) {
+      return true;
+    }
+    const everyone = val.properties.everyone;
+    if (
+      (everyone?.kind === "literal" && everyone.value === true) ||
+      everyone?.kind === "object"
+    ) {
+      return true;
+    }
+    const emailDomain = val.properties.emailDomain ?? val.properties.email_domain;
+    if (emailDomain?.kind === "literal" && emailDomain.value === "*") {
+      return true;
+    }
+    if (
+      emailDomain?.kind === "object" &&
+      emailDomain.properties?.domain?.kind === "literal" &&
+      emailDomain.properties.domain.value === "*"
+    ) {
+      return true;
+    }
+    for (const [k, v] of Object.entries(val.properties)) {
+      if (k.toLowerCase() === "exclude") continue;
+      if (hasPermissiveAccessPolicyValue(v)) return true;
+    }
+    return false;
+  }
+  if (val.kind === "array" && val.items) {
+    return val.items.some((item) => hasPermissiveAccessPolicyValue(item));
+  }
+  return Boolean(val.raw && PERMISSIVE_ACCESS_POLICY_RE.test(val.raw));
+}
+
+function applyCloudflareAccessGuards(graph: AlchemyGraph): void {
+  const accessAppsById = new Map<string, ResourceNode>();
+  const accessPoliciesById = new Map<string, ResourceNode>();
+
+  for (const res of graph.resources) {
+    if (res.resourceType === "cloudflare:access:application") {
+      accessAppsById.set(res.id.toLowerCase(), res);
+    } else if (res.resourceType === "cloudflare:access:policy") {
+      accessPoliciesById.set(res.id.toLowerCase(), res);
+    }
+  }
+
+  const isPoliciesGuarded = (policies: PropertyValue | undefined): boolean => {
+    if (!policies) return false;
+    if (policies.kind === "literal") return false;
+    if (policies.kind === "array") {
+      if (!policies.items || policies.items.length === 0) return false;
+      if (hasPermissiveAccessPolicyValue(policies)) return false;
+      for (const item of policies.items) {
+        if (item.kind === "reference" && typeof item.value === "string") {
+          const policyRes = accessPoliciesById.get(item.value.toLowerCase());
+          if (
+            policyRes &&
+            (hasPermissiveAccessPolicyValue(policyRes.properties.include) ||
+              hasPermissiveAccessPolicyValue(policyRes.properties.rules) ||
+              boolProp(policyRes.properties, "everyone") === true)
+          ) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (policies.kind === "reference") {
+      if (policies.value === "undefined") return false;
+      return !hasPermissiveAccessPolicyValue(policies);
+    }
+    if (policies.kind === "dynamic") {
+      return Boolean(policies.raw?.trim()) && !hasPermissiveAccessPolicyValue(policies);
+    }
+    return false;
+  };
+
+  for (const res of graph.resources) {
+    if (res.resourceType !== "cloudflare:worker") continue;
+    if (res.handlerSignals?.hasAuthGuard) continue;
+
+    const access = res.properties.access;
+    if (!access || access.kind === "literal") continue;
+
+    let guarded = false;
+    if (access.kind === "object") {
+      guarded = isPoliciesGuarded(access.properties?.policies);
+    } else if (access.kind === "reference" && typeof access.value === "string" && access.value !== "undefined") {
+      const appRes = accessAppsById.get(access.value.toLowerCase());
+      if (appRes) {
+        guarded =
+          appRes.properties.policies !== undefined
+            ? isPoliciesGuarded(appRes.properties.policies)
+            : true;
+      } else {
+        guarded = true;
+      }
+    } else if (access.kind === "dynamic" && access.raw?.trim()) {
+      guarded = !hasPermissiveAccessPolicyValue(access);
+    }
+
+    if (guarded) {
+      res.handlerSignals = {
+        ...res.handlerSignals,
+        hasAuthGuard: true,
+        authSource: "access",
+        authReason: "Protected by Cloudflare Access (`access` prop)",
+      };
+    }
+  }
+}
+
 export function postProcessAlchemyGraph(graph: AlchemyGraph): void {
   mergeCompanionSettings(graph);
   propagateStackRemovalPolicy(graph);
+  applyCloudflareAccessGuards(graph);
   buildGcpResourceGraph(graph);
 }

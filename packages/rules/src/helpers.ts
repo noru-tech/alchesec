@@ -87,6 +87,100 @@ export function walkProperties(
   }
 }
 
+export function hasDeletionOrRetentionProtection(resource: ResourceNode): boolean {
+  if (getBoolProp(resource.properties, "forceDestroy") === true) {
+    return false;
+  }
+  const removalPolicy = getStringProp(resource.properties, "removalPolicy")?.toLowerCase();
+  if (removalPolicy === "retain" || removalPolicy === "protect") {
+    return true;
+  }
+  return (
+    getBoolProp(
+      resource.properties,
+      "deletionProtection",
+      "deletionProtectionEnabled",
+      "deleteProtection",
+      "retain",
+      "protect",
+    ) === true
+  );
+}
+
+/**
+ * Builds an Alchemy version-aware deletion/retention protection autofix:
+ * - Alchemy v2: appends `.pipe(protect())` (reusing existing `alchemy/RemovalPolicy` import or adding one)
+ * - Alchemy v1/unknown: inserts the provided config property snippet
+ */
+export function buildRemovalPolicyFix(
+  resource: ResourceNode,
+  graph: AlchemyGraph,
+  v1Description: string,
+  v1PropertySnippet: string,
+): FindingFix | undefined {
+  if (getBoolProp(resource.properties, "forceDestroy") === true) {
+    return undefined;
+  }
+
+  if (resource.alchemyVersion !== "v2") {
+    return buildInsertPropertyFix(resource, graph, v1Description, v1PropertySnippet, true);
+  }
+
+  const callSpan = resource.callSpan;
+  if (!callSpan) return undefined;
+  const src = graph.fileContents[callSpan.filePath];
+  if (!src) return undefined;
+  const rawCall = src.slice(callSpan.startOffset, callSpan.endOffset);
+  if (!rawCall.endsWith(")")) return undefined;
+
+  let pipeCall = "protect()";
+  let needsImport = false;
+
+  if (/import\s*\{[^}]*\bprotect\b(?!\s+as\b)[^}]*\}\s*from\s*["']alchemy\/RemovalPolicy["']/.test(src)) {
+    pipeCall = "protect()";
+  } else {
+    const nsMatch =
+      /import\s*\*\s*as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s*["']alchemy\/RemovalPolicy["']/.exec(src);
+    if (nsMatch?.[1]) {
+      pipeCall = `${nsMatch[1]}.protect()`;
+    } else if (/import\s*\{[^}]*\bretain\b(?!\s+as\b)[^}]*\}\s*from\s*["']alchemy\/RemovalPolicy["']/.test(src)) {
+      pipeCall = "retain()";
+    } else {
+      pipeCall = "protect()";
+      needsImport = true;
+    }
+  }
+
+  const edits = [
+    {
+      filePath: callSpan.filePath,
+      startOffset: callSpan.endOffset,
+      endOffset: callSpan.endOffset,
+      replacement: `.pipe(${pipeCall})`,
+    },
+  ];
+
+  if (needsImport) {
+    let importOffset = 0;
+    if (src.startsWith("#!")) {
+      const nl = src.indexOf("\n");
+      importOffset = nl === -1 ? src.length : nl + 1;
+    }
+    edits.unshift({
+      filePath: callSpan.filePath,
+      startOffset: importOffset,
+      endOffset: importOffset,
+      replacement: 'import { protect } from "alchemy/RemovalPolicy";\n',
+    });
+  }
+
+  return {
+    description: `Protect resource with .pipe(${pipeCall})`,
+    safe: true,
+    edits,
+  };
+}
+
 /**
  * Builds a syntax-safe byte-span edit that injects a property into a resource's
  * config object (or adds a config object if the constructor only has an ID argument).

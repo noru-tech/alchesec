@@ -10,7 +10,7 @@
 
 ## Summary
 
-Stacks declaring secrets should configure Alchemy StateEncryption or a state password so state snapshots remain encrypted at rest.
+Stacks declaring secrets should configure Alchemy StateEncryption, a state password, or an encrypted remote state store (such as Cloudflare.state()) so state snapshots remain encrypted at rest.
 
 ## Compliance & Security Mappings
 

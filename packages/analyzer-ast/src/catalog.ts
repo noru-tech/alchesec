@@ -37,6 +37,12 @@ export const RESOURCE_CATALOG: Record<string, ResourceCatalogEntry> = {
     isStateful: true,
     isPublicEntrypoint: false,
   },
+  "cloudflare.access.application": {
+    provider: "cloudflare",
+    resourceType: "cloudflare:access:application",
+    isStateful: false,
+    isPublicEntrypoint: false,
+  },
   "cloudflare.access.policy": {
     provider: "cloudflare",
     resourceType: "cloudflare:access:policy",

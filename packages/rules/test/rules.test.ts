@@ -380,4 +380,186 @@ export const Api = Cloudflare.Worker("Api", {
     expect(ids.has("ALC-TLS-001")).toBe(true);
     expect(ids.has("ALC-STATE-005")).toBe(true);
   });
+
+  test("issue #28: CF-D1-001 accepts .pipe(protect()), rejects .pipe(protect(false)), and v2 autofix pipes protect() instead of invalid props", () => {
+    const protectedSnippet = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { protect } from "alchemy/RemovalPolicy";
+
+export const Index = Cloudflare.D1.Database("Index", { migrations: "./migrations" }).pipe(protect());
+export const Files = Cloudflare.R2.Bucket("Files", {}).pipe(protect());
+`;
+    const protectedGraph = analyzeAlchemySnippet(protectedSnippet);
+    const protectedRes = evaluateRules(protectedGraph, ALL_RULES, { stage: "prod" });
+    const protectedIds = new Set(protectedRes.activeFindings.map((f) => f.ruleId));
+    expect(protectedIds.has("CF-D1-001")).toBe(false);
+    expect(protectedIds.has("ALC-RES-001")).toBe(false);
+
+    // .pipe(protect(false)) must NOT count as protected
+    const disabledSnippet = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { protect } from "alchemy/RemovalPolicy";
+
+export const Index = Cloudflare.D1.Database("Index", { migrations: "./migrations" }).pipe(protect(false));
+`;
+    const disabledGraph = analyzeAlchemySnippet(disabledSnippet);
+    const disabledRes = evaluateRules(disabledGraph, ALL_RULES, { stage: "prod" });
+    const disabledIds = new Set(disabledRes.activeFindings.map((f) => f.ruleId));
+    expect(disabledIds.has("CF-D1-001")).toBe(true);
+    expect(disabledIds.has("ALC-RES-001")).toBe(true);
+
+    // Unprotected v2 D1 autofix should add `import { protect } from "alchemy/RemovalPolicy"` and `.pipe(protect())`,
+    // NOT insert `deletionProtection: true` or `removalPolicy: "retain"`
+    const unprotectedV2 = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+
+export const Index = Cloudflare.D1.Database("Index", { migrations: "./migrations" });
+`;
+    const v2Graph = analyzeAlchemySnippet(unprotectedV2, "alchemy.run.ts");
+    const v2Res = evaluateRules(v2Graph, ALL_RULES, { stage: "prod" });
+    const v2Fixed = applyAutofixes(v2Res.activeFindings, v2Graph.fileContents, { dryRun: true });
+    expect(v2Fixed.appliedFiles).toHaveLength(1);
+    const patched = v2Fixed.appliedFiles[0]!.after;
+    expect(patched).toContain('import { protect } from "alchemy/RemovalPolicy";');
+    expect(patched).toContain('.pipe(protect())');
+    expect(patched).not.toContain("deletionProtection");
+    expect(patched).not.toContain("removalPolicy");
+    // Re-scanning patched code must have zero CF-D1-001 / ALC-RES-001 findings
+    const recheck = evaluateRules(analyzeAlchemySnippet(patched, "alchemy.run.ts"), ALL_RULES, {
+      stage: "prod",
+    });
+    expect(recheck.activeFindings).toEqual([]);
+  });
+
+  test("issue #27: ALC-PATH-001 recognizes Cloudflare Worker/Website access prop and rejects empty or permissive policies", () => {
+    const inlineAccess = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Effect from "effect/Effect";
+
+export const Bucket = Cloudflare.R2.Bucket("Bucket", {}).pipe(protect());
+
+export default Cloudflare.Worker(
+  "Api",
+  {
+    main: import.meta.url,
+    compatibilityDate: "2026-01-01",
+    observability: { enabled: true },
+    access: { policies: [{ decision: "allow", include: [{ email: { email: "dev@example.com" } }] }] },
+  },
+  Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Bucket);
+    return { fetch: Effect.succeed(new Response("ok")) };
+  }),
+);
+`;
+    const inlineGraph = analyzeAlchemySnippet(inlineAccess);
+    const inlineRes = evaluateRules(inlineGraph, ALL_RULES, { deep: true, stage: "prod" });
+    expect(inlineRes.activeFindings.map((f) => f.ruleId)).not.toContain("ALC-PATH-001");
+    expect(inlineRes.activeFindings.map((f) => f.ruleId)).not.toContain("CF-ACC-001");
+
+    const refAppAccess = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Effect from "effect/Effect";
+
+export const Bucket = Cloudflare.R2.Bucket("Bucket", {}).pipe(protect());
+export const MyApp = Cloudflare.Access.Application("MyApp", {
+  policies: [{ decision: "allow", include: [{ emailDomain: { domain: "example.com" } }] }],
+});
+
+export default Cloudflare.Worker(
+  "Api",
+  {
+    main: import.meta.url,
+    compatibilityDate: "2026-01-01",
+    observability: { enabled: true },
+    access: MyApp,
+  },
+  Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Bucket);
+    return { fetch: Effect.succeed(new Response("ok")) };
+  }),
+);
+`;
+    const refGraph = analyzeAlchemySnippet(refAppAccess);
+    const refRes = evaluateRules(refGraph, ALL_RULES, { deep: true, stage: "prod" });
+    expect(refRes.activeFindings.map((f) => f.ruleId)).not.toContain("ALC-PATH-001");
+
+    // Empty or permissive access policies must STILL trigger ALC-PATH-001 (and CF-ACC-001 for everyone)
+    const openAccess = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Effect from "effect/Effect";
+
+export const Bucket = Cloudflare.R2.Bucket("Bucket", {}).pipe(protect());
+
+export default Cloudflare.Worker(
+  "Api",
+  {
+    main: import.meta.url,
+    compatibilityDate: "2026-01-01",
+    observability: { enabled: true },
+    access: { policies: [{ decision: "allow", include: [{ everyone: {} }] }] },
+  },
+  Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Bucket);
+    return { fetch: Effect.succeed(new Response("ok")) };
+  }),
+);
+`;
+    const openGraph = analyzeAlchemySnippet(openAccess);
+    const openRes = evaluateRules(openGraph, ALL_RULES, { deep: true, stage: "prod" });
+    const openIds = new Set(openRes.activeFindings.map((f) => f.ruleId));
+    expect(openIds.has("ALC-PATH-001")).toBe(true);
+    expect(openIds.has("CF-ACC-001")).toBe(true);
+
+    const emptyAccess = `
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Effect from "effect/Effect";
+
+export const Bucket = Cloudflare.R2.Bucket("Bucket", {}).pipe(protect());
+
+export default Cloudflare.Worker(
+  "Api",
+  {
+    main: import.meta.url,
+    access: { policies: [] },
+  },
+  Effect.gen(function* () {
+    const bucket = yield* Cloudflare.R2.ReadWriteBucket(Bucket);
+    return { fetch: Effect.succeed(new Response("ok")) };
+  }),
+);
+`;
+    const emptyGraph = analyzeAlchemySnippet(emptyAccess);
+    const emptyRes = evaluateRules(emptyGraph, ALL_RULES, { deep: true, stage: "prod" });
+    expect(emptyRes.activeFindings.map((f) => f.ruleId)).toContain("ALC-PATH-001");
+  });
+
+  test("issue #29: ALC-STATE-004 treats Cloudflare.state() as encrypted at rest while still flagging unencrypted local state", () => {
+    const cfStateStack = `
+import * as Alchemy from "alchemy";
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
+import { protect } from "alchemy/RemovalPolicy";
+
+export default Alchemy.Stack(
+  "app",
+  { providers: Cloudflare.providers(), state: Cloudflare.state() },
+  Effect.gen(function* () {
+    const token = yield* Config.redacted("API_TOKEN");
+    const kv = yield* Cloudflare.KV.Namespace("Cache", {}).pipe(protect());
+    return { kv, token };
+  }),
+);
+`;
+    const cfGraph = analyzeAlchemySnippet(cfStateStack);
+    const cfRes = evaluateRules(cfGraph, ALL_RULES, { stage: "prod" });
+    expect(cfRes.activeFindings.map((f) => f.ruleId)).not.toContain("ALC-STATE-004");
+
+    // Local state without StateEncryption must still trigger ALC-STATE-004
+    const localStateStack = cfStateStack.replace("Cloudflare.state()", "Alchemy.localState()");
+    const localGraph = analyzeAlchemySnippet(localStateStack);
+    const localRes = evaluateRules(localGraph, ALL_RULES, { stage: "prod" });
+    expect(localRes.activeFindings.map((f) => f.ruleId)).toContain("ALC-STATE-004");
+  });
 });

@@ -6,11 +6,16 @@ import {
 } from "@alchesec/core/rule";
 import {
   buildInsertPropertyFix,
+  buildRemovalPolicyFix,
   getBoolProp,
   getObjectProp,
   getStringProp,
+  hasDeletionOrRetentionProtection,
   isProdContext,
 } from "../helpers.ts";
+
+const PERMISSIVE_ACCESS_RE =
+  /decision\s*:\s*["']bypass["']|everyone\s*:\s*(?:true|\{\s*\})|emailDomain\s*:\s*["']\*["']|email_domain\s*:\s*\{\s*domain\s*:\s*["']\*["']\s*\}/i;
 
 export const CLOUDFLARE_RULES: SecurityRule[] = [
   defineRule({
@@ -236,10 +241,10 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
       for (const res of graph.resources) {
         if (res.resourceType !== "cloudflare:d1:database") continue;
         if (!isProdContext(res, graph, config)) continue;
-        const hasBackup =
-          getBoolProp(res.properties, "backup", "backups", "pointInTimeRecovery", "deletionProtection") === true ||
-          getStringProp(res.properties, "removalPolicy")?.toLowerCase() === "retain";
-        if (hasBackup) continue;
+        const hasProtection =
+          hasDeletionOrRetentionProtection(res) ||
+          getBoolProp(res.properties, "backup", "backups", "pointInTimeRecovery") === true;
+        if (hasProtection) continue;
 
         findings.push({
           ruleId: "CF-D1-001",
@@ -248,11 +253,19 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
           provider: "cloudflare",
           resourceId: res.id,
           message: `D1 Database "${res.id}" does not declare backup or deletion protection settings for production.`,
-          remediation: "Set `deletionProtection: true` (and/or `removalPolicy: \"retain\"`) and ensure Time Travel / scheduled exports are enabled.",
+          remediation:
+            res.alchemyVersion === "v2"
+              ? 'Pipe `.pipe(protect())` or `.pipe(retain())` from `alchemy/RemovalPolicy` and ensure Time Travel / scheduled exports are enabled.'
+              : 'Set `deletionProtection: true` (and/or `removalPolicy: "retain"`) and ensure Time Travel / scheduled exports are enabled.',
           docsUrl: ruleDocsUrl("CF-D1-001"),
           compliance: { soc2: ["A1.2"], iso27001: ["A.8.13"], cwe: ["CWE-404"] },
           span: res.source,
-          fix: buildInsertPropertyFix(res, graph, "Enable deletionProtection: true", "deletionProtection: true", true),
+          fix: buildRemovalPolicyFix(
+            res,
+            graph,
+            "Enable deletionProtection: true",
+            "deletionProtection: true",
+          ),
         });
       }
       return findings;
@@ -301,25 +314,62 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
     evaluate(graph) {
       const findings: Finding[] = [];
       for (const res of graph.resources) {
-        if (res.resourceType !== "cloudflare:access:policy") continue;
-        const includeRaw = res.properties.include?.raw ?? res.properties.rules?.raw ?? "";
-        const allowEveryone =
-          getBoolProp(res.properties, "everyone") === true ||
-          /everyone\s*:\s*(?:true|\{\s*\})|emailDomain\s*:\s*["']\*["']/i.test(includeRaw);
-        if (!allowEveryone) continue;
+        if (res.resourceType === "cloudflare:access:policy") {
+          const includeRaw = res.properties.include?.raw ?? res.properties.rules?.raw ?? "";
+          const allowEveryone =
+            getBoolProp(res.properties, "everyone") === true ||
+            PERMISSIVE_ACCESS_RE.test(includeRaw);
+          if (!allowEveryone) continue;
 
-        findings.push({
-          ruleId: "CF-ACC-001",
-          title: "Cloudflare Access Policy permits everyone or wildcard email domain",
-          severity: "critical",
-          provider: "cloudflare",
-          resourceId: res.id,
-          message: `Cloudflare Access Policy "${res.id}" includes \`everyone\` or a wildcard email domain.`,
-          remediation: "Scope Access policies to explicit corporate email domains, IdP groups, or service tokens.",
-          docsUrl: ruleDocsUrl("CF-ACC-001"),
-          compliance: { soc2: ["CC6.1", "CC6.2"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
-          span: res.source,
-        });
+          findings.push({
+            ruleId: "CF-ACC-001",
+            title: "Cloudflare Access Policy permits everyone or wildcard email domain",
+            severity: "critical",
+            provider: "cloudflare",
+            resourceId: res.id,
+            message: `Cloudflare Access Policy "${res.id}" includes \`everyone\` or a wildcard email domain.`,
+            remediation: "Scope Access policies to explicit corporate email domains, IdP groups, or service tokens.",
+            docsUrl: ruleDocsUrl("CF-ACC-001"),
+            compliance: { soc2: ["CC6.1", "CC6.2"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
+            span: res.source,
+          });
+        } else if (res.resourceType === "cloudflare:access:application") {
+          const policiesRaw = res.properties.policies?.raw ?? "";
+          if (!PERMISSIVE_ACCESS_RE.test(policiesRaw)) continue;
+
+          findings.push({
+            ruleId: "CF-ACC-001",
+            title: "Cloudflare Access Policy permits everyone or wildcard email domain",
+            severity: "critical",
+            provider: "cloudflare",
+            resourceId: res.id,
+            message: `Cloudflare Access Application "${res.id}" defines an overly permissive policy (\`everyone\`, wildcard email domain, or \`bypass\`).`,
+            remediation: "Scope Access policies to explicit corporate email domains, IdP groups, or service tokens.",
+            docsUrl: ruleDocsUrl("CF-ACC-001"),
+            compliance: { soc2: ["CC6.1", "CC6.2"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
+            span: res.properties.policies?.span ?? res.source,
+          });
+        } else if (res.resourceType === "cloudflare:worker") {
+          const accessProp = res.properties.access;
+          const policiesRaw =
+            accessProp?.kind === "object"
+              ? accessProp.properties?.policies?.raw ?? accessProp.raw ?? ""
+              : accessProp?.raw ?? "";
+          if (!policiesRaw || !PERMISSIVE_ACCESS_RE.test(policiesRaw)) continue;
+
+          findings.push({
+            ruleId: "CF-ACC-001",
+            title: "Cloudflare Access Policy permits everyone or wildcard email domain",
+            severity: "critical",
+            provider: "cloudflare",
+            resourceId: res.id,
+            message: `Worker "${res.id}" configures an inline Cloudflare Access policy that permits \`everyone\`, a wildcard email domain, or \`bypass\`.`,
+            remediation: "Scope Worker `access.policies` to explicit corporate email domains, IdP groups, or service tokens.",
+            docsUrl: ruleDocsUrl("CF-ACC-001"),
+            compliance: { soc2: ["CC6.1", "CC6.2"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
+            span: accessProp?.span ?? res.source,
+          });
+        }
       }
       return findings;
     },

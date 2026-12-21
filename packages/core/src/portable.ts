@@ -311,7 +311,17 @@ export function computeAutofixesInMemory(
     const before = fileContents[filePath];
     if (before === undefined) continue;
 
-    const sorted = [...edits].sort((a, b) => b.startOffset - a.startOffset);
+    // Deduplicate identical edits (e.g., when multiple rules emit the same import or .pipe(protect()) fix)
+    const seenEdits = new Set<string>();
+    const uniqueEdits: TextEdit[] = [];
+    for (const edit of edits) {
+      const key = `${edit.startOffset}:${edit.endOffset}:${edit.replacement}`;
+      if (seenEdits.has(key)) continue;
+      seenEdits.add(key);
+      uniqueEdits.push(edit);
+    }
+
+    const sorted = [...uniqueEdits].sort((a, b) => b.startOffset - a.startOffset);
     let current = before;
     let lastStart = Number.POSITIVE_INFINITY;
     let appliedInFile = 0;

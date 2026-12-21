@@ -1159,10 +1159,10 @@ function detectChainedRemovalPolicy(
   const pipeMatch = /^\s*\.pipe\s*\(([^;{}]{0,220})\)/.exec(afterSlice);
   if (!pipeMatch?.[1]) return undefined;
   const pipeArgs = pipeMatch[1];
-  if (/\b(?:Alchemy\.|RemovalPolicy\.)?protect\s*\(/.test(pipeArgs)) {
+  if (/\b(?:Alchemy\.|RemovalPolicy\.)?protect\s*\(\s*(?!false\s*\))/.test(pipeArgs)) {
     return "protect";
   }
-  if (/\b(?:Alchemy\.|RemovalPolicy\.)?retain\s*\(/.test(pipeArgs)) {
+  if (/\b(?:Alchemy\.|RemovalPolicy\.)?retain\s*\(\s*(?!false\s*\))/.test(pipeArgs)) {
     return "retain";
   }
   for (const [helperName, policy] of removalHelpers.entries()) {
@@ -1538,10 +1538,35 @@ export function extractFileToGraphWithParser(
             const stateRaw = cfg.state?.raw ?? cfg.stateStore?.raw ?? "";
             let stateBackend: StackNode["stateBackend"] = "unknown";
             const namedStateImport = imports.namedImportMap.get("state");
+            let usesCloudflareEncryptedState =
+              /Cloudflare\.state\b|Cloudflare\.StateStore\b|CloudflareStateStore\b/i.test(stateRaw);
+            if (!usesCloudflareEncryptedState && stateRaw) {
+              for (const [localName, provider] of imports.namespaceMap.entries()) {
+                if (provider === "cloudflare") {
+                  const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                  if (new RegExp(`\\b${escaped}\\.(?:state|StateStore)\\s*\\(`).test(stateRaw)) {
+                    usesCloudflareEncryptedState = true;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!usesCloudflareEncryptedState && stateRaw) {
+              for (const [localName, target] of imports.namedImportMap.entries()) {
+                if (/^cloudflare\.(?:state|statestore)$/i.test(target)) {
+                  const escaped = localName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                  if (new RegExp(`\\b${escaped}\\s*\\(`).test(stateRaw)) {
+                    usesCloudflareEncryptedState = true;
+                    break;
+                  }
+                }
+              }
+            }
             const usesImportedRemoteState =
               Boolean(namedStateImport && /^(gcp|aws|cloudflare)\.state$/i.test(namedStateImport)) &&
               /\bstate\s*\(/.test(stateRaw);
             const hasRemote =
+              usesCloudflareEncryptedState ||
               usesImportedRemoteState ||
               /Cloudflare\.state|AWS\.state|GCP\.state|CloudflareStateStore|S3StateStore|R2StateStore|GCSStateStore|remote/i.test(
                 stateRaw,
@@ -1558,6 +1583,7 @@ export function extractFileToGraphWithParser(
                 ? source.slice(node.start, node.end)
                 : "";
             const hasStateEncryption =
+              usesCloudflareEncryptedState ||
               /StateEncryption|password\s*:/i.test(fullCallText) ||
               /StateEncryption/i.test(source);
 

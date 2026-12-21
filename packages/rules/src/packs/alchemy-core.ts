@@ -7,8 +7,10 @@ import {
 } from "@alchesec/core/browser";
 import {
   buildInsertPropertyFix,
+  buildRemovalPolicyFix,
   getBoolProp,
   getStringProp,
+  hasDeletionOrRetentionProtection,
   isProdContext,
   walkProperties,
 } from "../helpers.ts";
@@ -311,7 +313,7 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
     id: "ALC-STATE-004",
     title: "Stack handles secrets without StateEncryption configured",
     description:
-      "Stacks declaring secrets should configure Alchemy StateEncryption or a state password so state snapshots remain encrypted at rest.",
+      "Stacks declaring secrets should configure Alchemy StateEncryption, a state password, or an encrypted remote state store (such as Cloudflare.state()) so state snapshots remain encrypted at rest.",
     severity: "high",
     provider: "alchemy",
     compliance: {
@@ -329,9 +331,9 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
             severity: "high",
             provider: "alchemy",
             resourceId: stack.name,
-            message: `Stack "${stack.name}" references secrets but does not configure a StateEncryption layer or password.`,
+            message: `Stack "${stack.name}" references secrets but does not configure a StateEncryption layer, encrypted remote state store, or password.`,
             remediation:
-              "Provide Alchemy's `StateEncryption` layer (v2) or set `password` from a KMS/CI secret (v1) so state secrets are encrypted at rest.",
+              "Provide Alchemy's `StateEncryption` layer or an encrypted remote state store such as `Cloudflare.state()` (v2), or set `password` from a KMS/CI secret (v1) so state secrets are encrypted at rest.",
             docsUrl: ruleDocsUrl("ALC-STATE-004"),
             compliance: { soc2: ["CC6.1"], iso27001: ["A.8.24"], cwe: ["CWE-311"] },
             span: stack.source,
@@ -360,22 +362,8 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
         if (!res.isStateful) continue;
         if (!isProdContext(res, graph, config)) continue;
 
-        const removalPolicy = getStringProp(res.properties, "removalPolicy")?.toLowerCase();
-        const deletionProtection = getBoolProp(
-          res.properties,
-          "deletionProtection",
-          "deletionProtectionEnabled",
-          "deleteProtection",
-          "retain",
-          "protect",
-        );
+        if (hasDeletionOrRetentionProtection(res)) continue;
         const forceDestroy = getBoolProp(res.properties, "forceDestroy");
-        const retain =
-          forceDestroy !== true &&
-          (removalPolicy === "retain" ||
-            removalPolicy === "protect" ||
-            deletionProtection === true);
-        if (retain) continue;
 
         findings.push({
           ruleId: "ALC-RES-001",
@@ -388,16 +376,17 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
               ? `Stateful resource "${res.id}" (${res.resourceType}) sets \`forceDestroy: true\`, permitting destructive teardown of non-empty data in production.`
               : `Stateful resource "${res.id}" (${res.resourceType}) has no deletion protection or RemovalPolicy.Retain configured.`,
           remediation:
-            'Add `removalPolicy: "retain"` (or `deletionProtection: true`) so refactors or teardown runs cannot silently destroy production data.',
+            res.alchemyVersion === "v2"
+              ? 'Pipe `.pipe(protect())` or `.pipe(retain())` from `alchemy/RemovalPolicy` so refactors or teardown runs cannot silently destroy production data.'
+              : 'Add `removalPolicy: "retain"` (or `deletionProtection: true`) so refactors or teardown runs cannot silently destroy production data.',
           docsUrl: ruleDocsUrl("ALC-RES-001"),
           compliance: { soc2: ["A1.2"], iso27001: ["A.8.13"], cwe: ["CWE-404"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          fix: buildRemovalPolicyFix(
             res,
             graph,
             'Add removalPolicy: "retain"',
             'removalPolicy: "retain"',
-            true,
           ),
         });
       }

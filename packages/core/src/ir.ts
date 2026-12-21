@@ -75,7 +75,7 @@ export interface ResourceNode {
     setsSecurityHeaders?: boolean;
     hasAuthGuard?: boolean;
     authReason?: string;
-    authSource?: "handler" | "iap" | "annotation" | "config";
+    authSource?: "handler" | "iap" | "access" | "annotation" | "config";
     hasRateLimitOrTurnstile?: boolean;
     kvWritesWithoutTtl?: Array<{ key: string; span?: SourceSpan }>;
     observedOperationsByTarget?: Record<string, string[]>;
