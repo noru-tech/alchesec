@@ -265,7 +265,7 @@ Usage:
   alchesec verify [path] [options]          Formally verify attack paths & deploy safety with TLA-ts
   alchesec diff [path] [--base origin/main] Compute blast-radius & privilege escalation diff
   alchesec analyze-plan                     Analyze piped \`alchemy plan\` output from stdin
-  alchesec rules [rule-id]                  List all 50 rules or inspect one rule in detail
+  alchesec rules [rule-id]                  List all 75 rules or inspect one rule in detail
   alchesec init [path]                      Generate alchesec.config.ts
   alchesec mcp                              Start stdio MCP server for AI coding agents
 

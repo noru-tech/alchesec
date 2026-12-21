@@ -10,7 +10,7 @@
 
 ## Summary
 
-Exposing Cloud Functions or Cloud Run services with allowUnauthenticated: true bypasses GCP IAM invocation controls.
+Exposing Cloud Functions or Cloud Run services with allowUnauthenticated or invokerIamDisabled bypasses GCP IAM invocation controls.
 
 ## Compliance & Security Mappings
 
@@ -26,4 +26,4 @@ If this configuration is intentional, add an inline suppression comment with an 
 // alchesec-ignore GCP-FN-001: <explain why this exception is acceptable>
 ```
 
-[← Back to all 50 rules](./README.md)
+[← Back to all 75 rules](./README.md)

@@ -8,10 +8,10 @@ import { ALL_RULES } from "@alchesec/rules";
 const EXAMPLES_DIR = resolve(import.meta.dir, "../../../examples");
 
 describe("Rule catalog integrity", () => {
-  test("ships 50 unique rules with compliance metadata", () => {
-    expect(ALL_RULES.length).toBe(50);
+  test("ships 75 unique rules with compliance metadata", () => {
+    expect(ALL_RULES.length).toBe(75);
     const ids = new Set(ALL_RULES.map((r) => r.id));
-    expect(ids.size).toBe(50);
+    expect(ids.size).toBe(75);
     for (const rule of ALL_RULES) {
       expect(rule.compliance.soc2?.length || rule.compliance.iso27001?.length).toBeGreaterThan(0);
     }

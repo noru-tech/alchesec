@@ -1,15 +1,35 @@
 import {
   defineRule,
   ruleDocsUrl,
+  type AlchemyGraph,
   type Finding,
+  type ResourceNode,
   type SecurityRule,
-} from "@alchesec/core/rule";
+} from "@alchesec/core/browser";
 import {
   buildInsertPropertyFix,
   getBoolProp,
+  getNumberProp,
+  getObjectProp,
   getStringProp,
   isProdContext,
 } from "../helpers.ts";
+
+function isCdnBackedBucket(res: ResourceNode, graph: AlchemyGraph): boolean {
+  const bNorm = res.id.toLowerCase().replace(/^bucket/, "").replace(/[^a-z0-9]/g, "");
+  const bName = (getStringProp(res.properties, "bucketName", "name") ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  return graph.resources.some((r) => {
+    if (r.resourceType !== "gcp:compute:backend-bucket") return false;
+    const raw = JSON.stringify(r.properties).toLowerCase().replace(/[^a-z0-9]/g, "");
+    const rId = r.id.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return (
+      (bNorm.length > 0 && (rId.includes(bNorm) || raw.includes(bNorm))) ||
+      (bName.length > 0 && raw.includes(bName))
+    );
+  });
+}
 
 export const GCP_RULES: SecurityRule[] = [
   defineRule({
@@ -22,11 +42,30 @@ export const GCP_RULES: SecurityRule[] = [
     compliance: { soc2: ["CC6.1"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
     evaluate(graph) {
       const findings: Finding[] = [];
+      const cdnBuckets = new Set(
+        graph.resources
+          .filter((r) => r.resourceType === "gcp:gcs:bucket" && isCdnBackedBucket(r, graph))
+          .map((r) => r.id.toLowerCase()),
+      );
+
       for (const res of graph.resources) {
         if (res.resourceType !== "gcp:iam:binding") continue;
         const memberRaw =
-          res.properties.member?.raw ?? res.properties.members?.raw ?? "";
+          res.properties.member?.raw ||
+          (typeof res.properties.member?.value === "string" ? res.properties.member.value : "") ||
+          res.properties.members?.raw ||
+          "";
         if (!/\ballUsers\b|\ballAuthenticatedUsers\b/.test(memberRaw)) continue;
+
+        // Intentional CDN public-read buckets with legacyObjectReader (read object only, no listing)
+        const role = (getStringProp(res.properties, "role") ?? "").toLowerCase();
+        const kind = (getStringProp(res.properties, "kind") ?? "").toLowerCase();
+        if (kind === "storage.bucket" && role === "roles/storage.legacyobjectreader") {
+          const matchesCdnBucket = [...cdnBuckets].some((bId) =>
+            res.id.toLowerCase().startsWith(bId),
+          );
+          if (matchesCdnBucket) continue;
+        }
 
         findings.push({
           ruleId: "GCP-IAM-001",
@@ -34,8 +73,9 @@ export const GCP_RULES: SecurityRule[] = [
           severity: "critical",
           provider: "gcp",
           resourceId: res.id,
-          message: `GCP IAM binding "${res.id}" grants permissions to \`allUsers\` or \`allAuthenticatedUsers\`.`,
-          remediation: "Replace public IAM principals with specific service accounts, Google Groups, or Workload Identity pools.",
+          message: `GCP IAM binding "${res.id}" grants permissions (${role || "role"}) to \`allUsers\` or \`allAuthenticatedUsers\`.`,
+          remediation:
+            "Replace public IAM principals with specific service accounts, Google Groups, or Workload Identity pools (or scope CDN static assets to `roles/storage.legacyObjectReader` behind Cloud CDN).",
           docsUrl: ruleDocsUrl("GCP-IAM-001"),
           compliance: { soc2: ["CC6.1"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
           span: res.source,
@@ -67,7 +107,8 @@ export const GCP_RULES: SecurityRule[] = [
           provider: "gcp",
           resourceId: res.id,
           message: `GCP IAM binding "${res.id}" assigns primitive role "${role}".`,
-          remediation: "Use predefined least-privilege roles (e.g., `roles/storage.objectViewer`, `roles/datastore.user`) or custom IAM roles.",
+          remediation:
+            "Use predefined least-privilege roles (e.g., `roles/storage.objectViewer`, `roles/datastore.user`) or custom IAM roles.",
           docsUrl: ruleDocsUrl("GCP-IAM-002"),
           compliance: { soc2: ["CC6.3"], iso27001: ["A.8.2"], cwe: ["CWE-250"] },
           span: res.properties.role?.span ?? res.source,
@@ -91,7 +132,9 @@ export const GCP_RULES: SecurityRule[] = [
         if (res.resourceType !== "gcp:gcs:bucket") continue;
         const ubla = getBoolProp(res.properties, "uniformBucketLevelAccess");
         const pap = getStringProp(res.properties, "publicAccessPrevention")?.toLowerCase();
-        if (ubla === true && pap === "enforced") continue;
+        const isIntentionalPublicCdn =
+          pap === "inherited" && (isCdnBackedBucket(res, graph) || Boolean(res.properties.website));
+        if (ubla === true && (pap === "enforced" || isIntentionalPublicCdn)) continue;
 
         findings.push({
           ruleId: "GCP-GCS-001",
@@ -107,7 +150,7 @@ export const GCP_RULES: SecurityRule[] = [
           fix: buildInsertPropertyFix(
             res,
             graph,
-            'Enforce uniformBucketLevelAccess and publicAccessPrevention',
+            "Enforce uniformBucketLevelAccess and publicAccessPrevention",
             'uniformBucketLevelAccess: true, publicAccessPrevention: "enforced"',
             true,
           ),
@@ -130,10 +173,21 @@ export const GCP_RULES: SecurityRule[] = [
       for (const res of graph.resources) {
         if (res.resourceType !== "gcp:gcs:bucket") continue;
         if (!isProdContext(res, graph, config)) continue;
+
         const versioning =
           getBoolProp(res.properties, "versioning") === true ||
           Boolean(res.properties.retentionPolicy);
         if (versioning) continue;
+
+        // Intentionally ephemeral buckets (short TTL via `deleteAfterDays`)
+        const deleteAfterDays = getNumberProp(res.properties, "deleteAfterDays");
+        if (deleteAfterDays !== undefined && deleteAfterDays <= 14) continue;
+
+        // Public CDN/static buckets protected by GCS soft-delete retention
+        const softDelete = getNumberProp(res.properties, "softDeleteRetentionSeconds");
+        if (softDelete !== undefined && softDelete > 0 && isCdnBackedBucket(res, graph)) {
+          continue;
+        }
 
         findings.push({
           ruleId: "GCP-GCS-002",
@@ -157,19 +211,42 @@ export const GCP_RULES: SecurityRule[] = [
     id: "GCP-FN-001",
     title: "GCP Cloud Function / Cloud Run allows unauthenticated invocation",
     description:
-      "Exposing Cloud Functions or Cloud Run services with allowUnauthenticated: true bypasses GCP IAM invocation controls.",
+      "Exposing Cloud Functions or Cloud Run services with allowUnauthenticated or invokerIamDisabled bypasses GCP IAM invocation controls.",
     severity: "high",
     provider: "gcp",
     compliance: { soc2: ["CC6.6"], iso27001: ["A.8.20"], cwe: ["CWE-306"] },
     evaluate(graph) {
       const findings: Finding[] = [];
+      const wafProtectedServices = new Set(
+        graph.bindings
+          .filter((b) => b.bindingSymbol?.startsWith("backend-service"))
+          .map((b) => b.toResourceId),
+      );
+
       for (const res of graph.resources) {
         if (res.resourceType !== "gcp:function" && res.resourceType !== "gcp:cloudrun:service") {
           continue;
         }
-        const allowUnauth = getBoolProp(res.properties, "allowUnauthenticated", "public");
+        const allowUnauth = getBoolProp(
+          res.properties,
+          "allowUnauthenticated",
+          "invokerIamDisabled",
+          "public",
+        );
         if (allowUnauth !== true) continue;
         if (res.handlerSignals?.hasAuthGuard) continue;
+
+        // If fronted by a Load Balancer / Cloud Armor WAF with internal-LB-only ingress and defaultUriDisabled,
+        // the public SaaS/API service intentionally terminates traffic through the ALB/WAF.
+        const ingress = getStringProp(res.properties, "ingress");
+        const defaultUriDisabled = getBoolProp(res.properties, "defaultUriDisabled");
+        if (
+          wafProtectedServices.has(res.id) &&
+          ingress === "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" &&
+          defaultUriDisabled === true
+        ) {
+          continue;
+        }
 
         findings.push({
           ruleId: "GCP-FN-001",
@@ -177,8 +254,9 @@ export const GCP_RULES: SecurityRule[] = [
           severity: "high",
           provider: "gcp",
           resourceId: res.id,
-          message: `GCP compute resource "${res.id}" enables \`allowUnauthenticated: true\` with no detected application auth guard.`,
-          remediation: "Set `allowUnauthenticated: false` and invoke via IAM/OIDC, or add explicit auth middleware and document with `// alchesec-ignore GCP-FN-001: <reason>`.",
+          message: `GCP compute resource "${res.id}" enables unauthenticated invocation (\`allowUnauthenticated\` / \`invokerIamDisabled\`) with no detected auth guard or ALB/WAF perimeter.`,
+          remediation:
+            "Set `allowUnauthenticated: false` / `invokerIamDisabled: false` and invoke via IAM/OIDC or IAP, or restrict `ingress: \"INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER\"` with `defaultUriDisabled: true` behind Cloud Armor WAF.",
           docsUrl: ruleDocsUrl("GCP-FN-001"),
           compliance: { soc2: ["CC6.6"], iso27001: ["A.8.20"], cwe: ["CWE-306"] },
           span: res.source,
@@ -199,11 +277,26 @@ export const GCP_RULES: SecurityRule[] = [
     evaluate(graph) {
       const findings: Finding[] = [];
       for (const res of graph.resources) {
-        if (res.resourceType !== "gcp:function" && res.resourceType !== "gcp:cloudrun:service") {
+        if (
+          res.resourceType !== "gcp:function" &&
+          res.resourceType !== "gcp:cloudrun:service" &&
+          res.resourceType !== "gcp:cloudrun:job"
+        ) {
           continue;
         }
-        const sa = getStringProp(res.properties, "serviceAccount", "serviceAccountEmail");
-        const isMissingOrDefault = !sa || /developer\.gserviceaccount\.com$/i.test(sa);
+        const tpl = getObjectProp(res.properties, "template");
+        const saProp =
+          tpl?.serviceAccount ??
+          tpl?.serviceAccountEmail ??
+          res.properties.serviceAccount ??
+          res.properties.serviceAccountEmail;
+        const saStr =
+          saProp?.kind === "literal" && typeof saProp.value === "string"
+            ? saProp.value
+            : saProp?.kind === "reference" && typeof saProp.value === "string"
+              ? saProp.value
+              : saProp?.raw;
+        const isMissingOrDefault = !saStr || /developer\.gserviceaccount\.com$/i.test(saStr);
         if (!isMissingOrDefault) continue;
 
         findings.push({
@@ -212,8 +305,9 @@ export const GCP_RULES: SecurityRule[] = [
           severity: "high",
           provider: "gcp",
           resourceId: res.id,
-          message: `GCP service "${res.id}" does not bind a dedicated least-privilege service account.`,
-          remediation: "Create a dedicated service account with minimal IAM roles and pass it via `serviceAccountEmail`.",
+          message: `GCP workload "${res.id}" does not bind a dedicated least-privilege service account.`,
+          remediation:
+            "Create a dedicated IAM.ServiceAccount with minimal roles and pass it via `template.serviceAccount` (Run v2) or `serviceAccountEmail`.",
           docsUrl: ruleDocsUrl("GCP-FN-002"),
           compliance: { soc2: ["CC6.3"], iso27001: ["A.8.2"], cwe: ["CWE-250"] },
           span: res.source,
@@ -247,7 +341,8 @@ export const GCP_RULES: SecurityRule[] = [
           provider: "gcp",
           resourceId: res.id,
           message: `Firestore Database "${res.id}" is missing \`pointInTimeRecovery: true\` and/or \`deleteProtection: true\`.`,
-          remediation: "Set `pointInTimeRecovery: true, deleteProtection: true` on production Firestore databases.",
+          remediation:
+            "Set `pointInTimeRecovery: true, deleteProtection: true` on production Firestore databases.",
           docsUrl: ruleDocsUrl("GCP-FS-001"),
           compliance: { soc2: ["A1.2"], iso27001: ["A.8.13"], cwe: ["CWE-404"] },
           span: res.source,
@@ -266,9 +361,9 @@ export const GCP_RULES: SecurityRule[] = [
 
   defineRule({
     id: "GCP-SQL-001",
-    title: "GCP Cloud SQL allows 0.0.0.0/0, disables SSL, or lacks backups",
+    title: "GCP Cloud SQL allows 0.0.0.0/0, public IP without SSL, or disables backups",
     description:
-      "Cloud SQL instances must restrict authorized networks, require SSL/TLS connections, and enable automated backups.",
+      "Cloud SQL instances must restrict authorized networks, require SSL/TLS connections (`sslMode: \"ENCRYPTED_ONLY\"` or `requireSsl: true`), and enable automated backups.",
     severity: "critical",
     provider: "gcp",
     compliance: { soc2: ["CC6.6", "CC6.7", "A1.2"], iso27001: ["A.8.20", "A.8.24"], cwe: ["CWE-319"] },
@@ -278,25 +373,48 @@ export const GCP_RULES: SecurityRule[] = [
         if (res.resourceType !== "gcp:sql:instance") continue;
         const rawAll = JSON.stringify(res.properties);
         const issues: string[] = [];
+
         if (/0\.0\.0\.0\/0/.test(rawAll)) {
           issues.push("authorizedNetworks includes 0.0.0.0/0");
         }
-        if (getBoolProp(res.properties, "requireSsl") !== true && !/"requireSsl":\{"kind":"literal","value":true/.test(rawAll)) {
-          issues.push("requireSsl is not enabled");
+
+        const ipCfg = getObjectProp(res.properties, "ipConfiguration");
+        const ipv4Enabled = ipCfg ? getBoolProp(ipCfg, "ipv4Enabled") : undefined;
+        if (ipv4Enabled === true) {
+          issues.push("public IPv4 (`ipConfiguration.ipv4Enabled: true`) is enabled");
         }
-        if (getBoolProp(res.properties, "backupsEnabled", "automatedBackups") === false) {
+
+        const sslMode = ipCfg ? getStringProp(ipCfg, "sslMode")?.toUpperCase() : undefined;
+        const hasEncryptedSslMode =
+          sslMode === "ENCRYPTED_ONLY" ||
+          sslMode === "TRUSTED_CLIENT_CERTIFICATE_REQUIRED";
+        const hasLegacyRequireSsl =
+          getBoolProp(res.properties, "requireSsl") === true ||
+          (ipCfg ? getBoolProp(ipCfg, "requireSsl") === true : false) ||
+          /"requireSsl":\{"kind":"literal","value":true/.test(rawAll);
+        if (!hasEncryptedSslMode && !hasLegacyRequireSsl) {
+          issues.push("TLS enforcement (`ipConfiguration.sslMode: \"ENCRYPTED_ONLY\"` or `requireSsl: true`) is not enabled");
+        }
+
+        const backupCfg = getObjectProp(res.properties, "backup", "backupConfiguration");
+        const backupsDisabled =
+          getBoolProp(res.properties, "backupsEnabled", "automatedBackups") === false ||
+          (backupCfg ? getBoolProp(backupCfg, "enabled") === false : false);
+        if (backupsDisabled) {
           issues.push("automated backups disabled");
         }
+
         if (issues.length === 0) continue;
 
         findings.push({
           ruleId: "GCP-SQL-001",
-          title: "GCP Cloud SQL allows 0.0.0.0/0, disables SSL, or lacks backups",
+          title: "GCP Cloud SQL allows 0.0.0.0/0, public IP without SSL, or disables backups",
           severity: "critical",
           provider: "gcp",
           resourceId: res.id,
           message: `Cloud SQL instance "${res.id}" has hardening gaps: ${issues.join("; ")}.`,
-          remediation: "Use Private IP / Cloud SQL Auth Proxy, remove `0.0.0.0/0`, set `requireSsl: true`, and enable automated backups.",
+          remediation:
+            'Use Private IP (`ipConfiguration: { ipv4Enabled: false, sslMode: "ENCRYPTED_ONLY" }`), remove `0.0.0.0/0`, and enable automated backups with PITR.',
           docsUrl: ruleDocsUrl("GCP-SQL-001"),
           compliance: { soc2: ["CC6.6", "CC6.7", "A1.2"], iso27001: ["A.8.20", "A.8.24"], cwe: ["CWE-319"] },
           span: res.source,
@@ -327,7 +445,8 @@ export const GCP_RULES: SecurityRule[] = [
           provider: "gcp",
           resourceId: res.id,
           message: `Pub/Sub subscription "${res.id}" does not configure a \`deadLetterPolicy\`.`,
-          remediation: "Attach a `deadLetterPolicy` with a bounded `maxDeliveryAttempts` and dead-letter topic.",
+          remediation:
+            "Attach a `deadLetterPolicy` with a bounded `maxDeliveryAttempts` and dead-letter topic.",
           docsUrl: ruleDocsUrl("GCP-PS-001"),
           compliance: { soc2: ["A1.2"], iso27001: ["A.8.15"], cwe: ["CWE-755"] },
           span: res.source,
@@ -341,12 +460,39 @@ export const GCP_RULES: SecurityRule[] = [
     id: "GCP-LOG-001",
     title: "Production GCP Project missing Data Access Audit Logs",
     description:
-      "Production GCP projects should explicitly enable Data Access audit logs for compliance traceability.",
+      "Production GCP projects should explicitly enable Data Access audit logs (ADMIN_READ, DATA_READ, DATA_WRITE) with no exempted members for sensitive services.",
     severity: "low",
     provider: "gcp",
     compliance: { soc2: ["CC7.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
     evaluate(graph, config) {
       const findings: Finding[] = [];
+      const auditRes = graph.resources.find((r) => r.resourceType === "gcp:iam:audit-configs");
+
+      if (auditRes) {
+        const rawConfigs = JSON.stringify(auditRes.properties);
+        const hasExempted = /"exemptedMembers":\{"kind":"array","items":\[\{/.test(rawConfigs);
+        const hasAllLogTypes =
+          rawConfigs.includes("ADMIN_READ") &&
+          rawConfigs.includes("DATA_READ") &&
+          rawConfigs.includes("DATA_WRITE");
+        if (hasExempted || !hasAllLogTypes) {
+          findings.push({
+            ruleId: "GCP-LOG-001",
+            title: "Production GCP Project missing Data Access Audit Logs",
+            severity: "low",
+            provider: "gcp",
+            resourceId: auditRes.id,
+            message: `Audit config "${auditRes.id}" ${hasExempted ? "contains `exemptedMembers`" : "does not enable ADMIN_READ, DATA_READ, and DATA_WRITE"}.`,
+            remediation:
+              "Enable ADMIN_READ, DATA_READ, and DATA_WRITE with zero `exemptedMembers` for cloudsql, iam, secretmanager, and storage.",
+            docsUrl: ruleDocsUrl("GCP-LOG-001"),
+            compliance: { soc2: ["CC7.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
+            span: auditRes.source,
+          });
+        }
+        return findings;
+      }
+
       for (const res of graph.resources) {
         if (res.resourceType !== "gcp:project") continue;
         if (!isProdContext(res, graph, config)) continue;
@@ -362,7 +508,8 @@ export const GCP_RULES: SecurityRule[] = [
           provider: "gcp",
           resourceId: res.id,
           message: `GCP project "${res.id}" does not declare Data Access audit logging configuration.`,
-          remediation: "Enable `auditConfig` / `dataAccessAuditLogs: true` for Admin Read, Data Read, and Data Write events.",
+          remediation:
+            "Enable `auditConfig` / `dataAccessAuditLogs: true` for Admin Read, Data Read, and Data Write events.",
           docsUrl: ruleDocsUrl("GCP-LOG-001"),
           compliance: { soc2: ["CC7.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
           span: res.source,

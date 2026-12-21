@@ -10,7 +10,7 @@
 
 ## Summary
 
-Production GCP projects should explicitly enable Data Access audit logs for compliance traceability.
+Production GCP projects should explicitly enable Data Access audit logs (ADMIN_READ, DATA_READ, DATA_WRITE) with no exempted members for sensitive services.
 
 ## Compliance & Security Mappings
 
@@ -26,4 +26,4 @@ If this configuration is intentional, add an inline suppression comment with an 
 // alchesec-ignore GCP-LOG-001: <explain why this exception is acceptable>
 ```
 
-[← Back to all 50 rules](./README.md)
+[← Back to all 75 rules](./README.md)

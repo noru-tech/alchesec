@@ -88,6 +88,10 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
           if (val.kind !== "literal" || typeof val.value !== "string") return;
           const str = val.value.trim();
           if (str.length < 8) return;
+          const isPublicAccessKeyId =
+            /(?:access[_-]?key[_-]?id|awsaccesskeyid)$/i.test(key) &&
+            /^AKIA[0-9A-Z]{16}$/.test(str);
+          if (isPublicAccessKeyId) return;
           const matchesValue = LITERAL_SECRET_VALUE_RE.test(str);
           const matchesKey =
             SECRET_KEY_RE.test(key) &&
@@ -359,13 +363,17 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
         const deletionProtection = getBoolProp(
           res.properties,
           "deletionProtection",
+          "deletionProtectionEnabled",
           "deleteProtection",
+          "retain",
           "protect",
         );
         const forceDestroy = getBoolProp(res.properties, "forceDestroy");
         const retain =
           forceDestroy !== true &&
-          (removalPolicy === "retain" || deletionProtection === true);
+          (removalPolicy === "retain" ||
+            removalPolicy === "protect" ||
+            deletionProtection === true);
         if (retain) continue;
 
         findings.push({
@@ -591,25 +599,45 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
     evaluate(graph) {
       const findings: Finding[] = [];
       for (const res of graph.resources) {
-        const image = getStringProp(res.properties, "image", "baseImage", "from");
-        if (!image) continue;
-        const isDigestPinned = /@sha256:[a-f0-9]{64}$/i.test(image);
-        const hasFloatingTag = image.endsWith(":latest") || !image.includes(":");
-        if (isDigestPinned || !hasFloatingTag) continue;
+        const images: Array<{ image: string; span?: Finding["span"] }> = [];
+        const directImage = getStringProp(res.properties, "image", "baseImage", "from");
+        if (directImage) {
+          images.push({ image: directImage, span: res.properties.image?.span ?? res.source });
+        }
+        // Inspect Cloud Run v2 `template.containers[].image`
+        const tpl = res.properties.template;
+        const containers =
+          tpl?.kind === "object" && tpl.properties?.containers?.kind === "array"
+            ? tpl.properties.containers.items ?? []
+            : [];
+        for (const c of containers) {
+          if (c.kind === "object" && c.properties) {
+            const img = getStringProp(c.properties, "image");
+            if (img) {
+              images.push({ image: img, span: c.properties.image?.span ?? res.source });
+            }
+          }
+        }
 
-        findings.push({
-          ruleId: "ALC-SUPPLY-001",
-          title: "Container resource uses unpinned or :latest image tag",
-          severity: "medium",
-          provider: "alchemy",
-          resourceId: res.id,
-          message: `Resource "${res.id}" references mutable container image "${image}".`,
-          remediation:
-            "Pin the image to an explicit version tag and immutable SHA-256 digest (e.g., `nginx:1.27@sha256:...`).",
-          docsUrl: ruleDocsUrl("ALC-SUPPLY-001"),
-          compliance: { soc2: ["CC7.1"], iso27001: ["A.8.8"], cwe: ["CWE-829"] },
-          span: res.properties.image?.span ?? res.source,
-        });
+        for (const { image, span } of images) {
+          const isDigestPinned = /@sha256:[a-f0-9]{64}$/i.test(image);
+          const hasFloatingTag = image.endsWith(":latest") || !image.includes(":");
+          if (isDigestPinned || !hasFloatingTag) continue;
+
+          findings.push({
+            ruleId: "ALC-SUPPLY-001",
+            title: "Container resource uses unpinned or :latest image tag",
+            severity: "medium",
+            provider: "alchemy",
+            resourceId: res.id,
+            message: `Resource "${res.id}" references mutable container image "${image}".`,
+            remediation:
+              "Pin the image to an explicit version tag and immutable SHA-256 digest (e.g., `nginx:1.27@sha256:...`).",
+            docsUrl: ruleDocsUrl("ALC-SUPPLY-001"),
+            compliance: { soc2: ["CC7.1"], iso27001: ["A.8.8"], cwe: ["CWE-829"] },
+            span,
+          });
+        }
       }
       return findings;
     },

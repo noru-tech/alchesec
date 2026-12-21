@@ -1,4 +1,6 @@
 import type { AlchemyGraph } from "@alchesec/core";
+import { parseSync } from "oxc-parser";
+import { analyzeSnippetWithParser } from "./ast-core.ts";
 import { enrichGraphDeep } from "./deep-analyzer.ts";
 import {
   analyzeDirectoryFast,
@@ -25,11 +27,7 @@ export function analyzeAlchemySnippet(
   code: string,
   filePath = "alchemy.run.ts",
 ): AlchemyGraph {
-  const graph = createEmptyGraph(".");
-  graph.filesScanned.push(filePath);
-  graph.fileContents[filePath] = code;
-  extractFileToGraph(filePath, code, graph);
-  return graph;
+  return analyzeSnippetWithParser(code, (fp, src) => parseSync(fp, src), filePath);
 }
 
 export { lookupResourceCatalog, RESOURCE_CATALOG } from "./catalog.ts";

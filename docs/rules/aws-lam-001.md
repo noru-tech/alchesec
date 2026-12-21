@@ -26,4 +26,4 @@ If this configuration is intentional, add an inline suppression comment with an 
 // alchesec-ignore AWS-LAM-001: <explain why this exception is acceptable>
 ```
 
-[← Back to all 50 rules](./README.md)
+[← Back to all 75 rules](./README.md)

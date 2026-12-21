@@ -27,7 +27,7 @@ describe("Reporters (Pretty, SARIF 2.1.0, Markdown, JSON, Noru)", () => {
     };
     expect(sarif.version).toBe("2.1.0");
     expect(sarif.runs[0]?.tool.driver.name).toBe("alchesec");
-    expect(sarif.runs[0]?.tool.driver.rules.length).toBe(50);
+    expect(sarif.runs[0]?.tool.driver.rules.length).toBe(75);
     expect(sarif.runs[0]?.results.length).toBeGreaterThanOrEqual(2);
   });
 

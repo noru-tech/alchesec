@@ -110,6 +110,7 @@ export interface StackNode {
   stateBackend: "local" | "remote" | "unknown";
   hasStateEncryption: boolean;
   usesSecrets: boolean;
+  defaultRemovalPolicy?: "retain" | "protect" | "destroy";
   source?: SourceSpan;
 }
 

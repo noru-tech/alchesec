@@ -152,13 +152,50 @@ function isDirectlyPublicStore(res: ResourceNode): boolean {
 }
 
 function hasRetentionProtection(res: ResourceNode): boolean {
-  if (getBool(res.properties, "retain", "deletionProtection", "preventDestroy") === true) {
+  const removalPolicy = getString(res.properties, "removalPolicy")?.toLowerCase();
+  if (removalPolicy === "retain" || removalPolicy === "protect") {
+    return true;
+  }
+  if (
+    getBool(
+      res.properties,
+      "retain",
+      "deletionProtection",
+      "deletionProtectionEnabled",
+      "deleteProtection",
+      "preventDestroy",
+    ) === true
+  ) {
     return true;
   }
   if (getBool(res.properties, "forceDestroy") === false) {
     return true;
   }
   return false;
+}
+
+function isDeployIdentityResource(res: Pick<ResourceNode, "id" | "resourceType">): boolean {
+  if (res.resourceType !== "gcp:iam:service-account" && res.resourceType !== "aws:iam:role") {
+    return false;
+  }
+  return /(infra[-_]?deploy|github[-_]?actions[-_]?deploy|deployer|ci[-_]?deploy|admin)/i.test(res.id);
+}
+
+function isExploitablePublicCompute(res: Pick<ResourceNode, "resourceType" | "isPublicEntrypoint">): boolean {
+  if (!res.isPublicEntrypoint) return false;
+  // Network plumbing (IPs, forwarding rules, proxies, DNS records, CDN backend buckets) do not execute arbitrary code
+  if (
+    res.resourceType === "gcp:compute:global-address" ||
+    res.resourceType === "gcp:compute:global-forwarding-rule" ||
+    res.resourceType === "gcp:compute:target-http-proxy" ||
+    res.resourceType === "gcp:compute:target-https-proxy" ||
+    res.resourceType === "gcp:compute:backend-bucket" ||
+    res.resourceType === "gcp:compute:backend-service" ||
+    res.resourceType === "cloudflare:dns:record"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function sanitizeIdentifier(raw: string, used: Set<string>): string {
@@ -194,26 +231,42 @@ function selectResources(
   filter?: (r: ResourceNode) => boolean,
 ): { selected: ModeledResourceSummary[]; truncatedCount: number } {
   const boundIds = new Set<string>();
+  const adminSourceIds = new Set<string>();
+  const adminTargetIds = new Set<string>();
   for (const edge of graph.bindings) {
     boundIds.add(edge.fromResourceId);
     boundIds.add(edge.toResourceId);
+    if (edge.grantedPrivilege === "admin") {
+      adminSourceIds.add(edge.fromResourceId);
+      adminTargetIds.add(edge.toResourceId);
+    }
   }
 
   const candidates = filter ? graph.resources.filter(filter) : [...graph.resources];
 
-  // Prioritize security-relevant resources so state space remains compact and focused
+  // Prioritize security-relevant resources so state space remains compact and focused:
+  // 1. Public compute entrypoints bound to workloads/identities (roots of attack paths)
+  // 2. Deploy/admin target identities reachable via admin edges
+  // 3. Intermediate/source identities with outgoing admin/impersonation edges
+  // 4. Directly public stores, stateful stores, and secret holders
   const scored = candidates.map((res) => {
     const publicStore = isDirectlyPublicStore(res);
     const hardcodedSecret =
       hasHardcodedSecretProp(res.properties) ||
       (res.stateMeta?.unencryptedSecrets?.length ?? 0) > 0;
+    const exploitableCompute = isExploitablePublicCompute(res);
+    const isDeployId = isDeployIdentityResource(res);
+    const isImpersonationActor =
+      res.resourceType === "gcp:iam:service-account" && adminSourceIds.has(res.id);
     const priority =
-      (res.isPublicEntrypoint ? 40 : 0) +
-      (publicStore ? 35 : 0) +
+      (exploitableCompute && boundIds.has(res.id) ? 200 : exploitableCompute ? 60 : 0) +
+      (isDeployId && adminTargetIds.has(res.id) ? 180 : 0) +
+      (isImpersonationActor ? 150 : 0) +
+      (publicStore ? 120 : 0) +
+      (res.isStateful && boundIds.has(res.id) ? 90 : res.isStateful ? 40 : 0) +
       (boundIds.has(res.id) ? 30 : 0) +
-      (res.isStateful ? 25 : 0) +
-      (hardcodedSecret ? 20 : 0);
-    return { res, publicStore, hardcodedSecret, priority };
+      (hardcodedSecret ? 25 : 0);
+    return { res, publicStore, hardcodedSecret, exploitableCompute, priority };
   });
 
   scored.sort((a, b) => b.priority - a.priority || a.res.id.localeCompare(b.res.id));
@@ -222,20 +275,22 @@ function selectResources(
   const truncatedCount = Math.max(0, scored.length - limited.length);
   const usedSymbols = new Set<string>(["noop", "state", "compromised", "dataTampered", "storageState"]);
 
-  const selected: ModeledResourceSummary[] = limited.map(({ res, publicStore, hardcodedSecret }) => ({
-    id: res.id,
-    symbol: sanitizeIdentifier(res.id, usedSymbols),
-    resourceType: res.resourceType,
-    provider: res.provider,
-    isStateful: res.isStateful,
-    isPublicEntrypoint: res.isPublicEntrypoint,
-    isDirectlyPublicStore: publicStore,
-    hasAuthGuard: Boolean(res.handlerSignals?.hasAuthGuard),
-    hasRetention: hasRetentionProtection(res),
-    hasHardcodedSecret: hardcodedSecret,
-    filePath: res.source?.filePath,
-    line: res.source?.startLine,
-  }));
+  const selected: ModeledResourceSummary[] = limited.map(
+    ({ res, publicStore, hardcodedSecret, exploitableCompute }) => ({
+      id: res.id,
+      symbol: sanitizeIdentifier(res.id, usedSymbols),
+      resourceType: res.resourceType,
+      provider: res.provider,
+      isStateful: res.isStateful,
+      isPublicEntrypoint: exploitableCompute,
+      isDirectlyPublicStore: publicStore,
+      hasAuthGuard: Boolean(res.handlerSignals?.hasAuthGuard),
+      hasRetention: hasRetentionProtection(res),
+      hasHardcodedSecret: hardcodedSecret,
+      filePath: res.source?.filePath,
+      line: res.source?.startLine,
+    }),
+  );
 
   return { selected, truncatedCount };
 }
@@ -251,6 +306,7 @@ export function synthesizeAttackPathModel(
   const byId = new Map(selected.map((r) => [r.id, r]));
   const statefulResources = selected.filter((r) => r.isStateful);
   const secretResources = selected.filter((r) => r.hasHardcodedSecret);
+  const deployIdentities = selected.filter((r) => isDeployIdentityResource(r));
 
   const actions: Record<string, FormalActionMetadata> = {};
   const invariants: Record<string, FormalInvariantMetadata> = {};
@@ -317,7 +373,9 @@ export function synthesizeAttackPathModel(
   }
 
   const statelessPublicOnly =
-    statefulResources.length === 0 && secretResources.length === 0;
+    statefulResources.length === 0 &&
+    secretResources.length === 0 &&
+    deployIdentities.length === 0;
   const internalTargets = selected.filter(
     (r) => !r.isPublicEntrypoint && !r.isDirectlyPublicStore,
   );
@@ -470,6 +528,21 @@ export function synthesizeAttackPathModel(
       remediation:
         "Replace ReadWrite/Admin bindings with ReadOnly equivalents where writes are unneeded, and enforce authentication before write paths.",
       compliance: { soc2: ["CC6.3"], iso27001: ["A.8.2"], cwe: ["CWE-250", "CWE-732"] },
+    };
+  }
+
+  if (deployIdentities.length > 0) {
+    const noTakeoverExpr = deployIdentities.map((r) => `!compromised.${r.symbol}`).join(" && ");
+    lines.push(`export const noDeployIdentityTakeover = () => ${noTakeoverExpr};`);
+    invariants.noDeployIdentityTakeover = {
+      name: "noDeployIdentityTakeover",
+      title: "No multi-hop attack path reaches a CI/deploy privileged identity",
+      severity: "critical",
+      description:
+        "Exhaustively checks whether a compromised public workload or runtime service account can pivot across IAM impersonation or project-wide serviceAccountAdmin grants to compromise a privileged deploy identity.",
+      remediation:
+        "Isolate provisioning/impersonation service accounts in a separate project and remove project-wide `roles/iam.serviceAccountAdmin` / `tokenCreator` / `workloadIdentityUser` from runtime identities.",
+      compliance: { soc2: ["CC6.3", "CC6.1"], iso27001: ["A.8.2", "A.5.15"], cwe: ["CWE-269"] },
     };
   }
 

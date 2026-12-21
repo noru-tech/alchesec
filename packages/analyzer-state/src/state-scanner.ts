@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type {
   AlchemyGraph,
   CloudProvider,
@@ -141,11 +141,23 @@ function collectJsonFiles(dir: string): string[] {
   return out;
 }
 
-function checkGitTrackedAlchemyFiles(rootDir: string): string[] {
-  if (!existsSync(join(rootDir, ".git"))) return [];
+function findRepoRoot(startDir: string): string {
+  let curr = resolve(startDir);
+  while (true) {
+    if (existsSync(join(curr, ".git"))) return curr;
+    const parent = dirname(curr);
+    if (parent === curr) return resolve(startDir);
+    curr = parent;
+  }
+}
+
+function checkGitTrackedAlchemyFiles(rootDir: string, repoRoot: string): string[] {
+  if (!existsSync(join(repoRoot, ".git"))) return [];
+  const relSubdir = relative(repoRoot, rootDir);
+  const targetPath = relSubdir ? join(relSubdir, ".alchemy") : ".alchemy";
   try {
-    const proc = spawnSync("git", ["ls-files", ".alchemy"], {
-      cwd: rootDir,
+    const proc = spawnSync("git", ["ls-files", targetPath], {
+      cwd: repoRoot,
       encoding: "utf8",
     });
     if (proc.status !== 0) return [];
@@ -156,27 +168,65 @@ function checkGitTrackedAlchemyFiles(rootDir: string): string[] {
   }
 }
 
+function isAlchemyIgnoredInGitignore(gitignoreText: string, relSubdir: string): boolean {
+  const lines = gitignoreText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("#"));
+  const normalizedSub = relSubdir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return lines.some((l) => {
+    const clean = l.replace(/^\/+/, "");
+    if (
+      clean === ".alchemy" ||
+      clean === ".alchemy/" ||
+      clean === ".alchemy/**" ||
+      clean === "**/.alchemy" ||
+      clean === "**/.alchemy/"
+    ) {
+      return true;
+    }
+    if (
+      normalizedSub &&
+      (clean === `${normalizedSub}/.alchemy` ||
+        clean === `${normalizedSub}/.alchemy/` ||
+        clean === `${normalizedSub}/.alchemy/**`)
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
 export function enrichGraphWithState(graph: AlchemyGraph): void {
   const rootDir = resolve(graph.rootDir);
+  const repoRoot = findRepoRoot(rootDir);
   const alchemyDir = join(rootDir, ".alchemy");
-  const gitignorePath = join(rootDir, ".gitignore");
+  const localGitignore = join(rootDir, ".gitignore");
+  const rootGitignore = join(repoRoot, ".gitignore");
+  const relSubdir = relative(repoRoot, rootDir);
 
   const alchemyDirExists = existsSync(alchemyDir);
   let alchemyDirGitIgnored = false;
+  let resolvedGitignorePath: string | undefined;
 
-  if (existsSync(gitignorePath)) {
-    const gitignoreText = readFileSync(gitignorePath, "utf8");
-    graph.fileContents[gitignorePath] = gitignoreText;
-    const lines = gitignoreText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith("#"));
-    alchemyDirGitIgnored = lines.some(
-      (l) => l === ".alchemy" || l === ".alchemy/" || l === "/.alchemy" || l === "/.alchemy/" || l === ".alchemy/**",
-    );
+  if (existsSync(localGitignore)) {
+    resolvedGitignorePath = localGitignore;
+    const gitignoreText = readFileSync(localGitignore, "utf8");
+    graph.fileContents[localGitignore] = gitignoreText;
+    if (isAlchemyIgnoredInGitignore(gitignoreText, "")) {
+      alchemyDirGitIgnored = true;
+    }
+  }
+  if (!alchemyDirGitIgnored && rootGitignore !== localGitignore && existsSync(rootGitignore)) {
+    resolvedGitignorePath = resolvedGitignorePath ?? rootGitignore;
+    const gitignoreText = readFileSync(rootGitignore, "utf8");
+    graph.fileContents[rootGitignore] = gitignoreText;
+    if (isAlchemyIgnoredInGitignore(gitignoreText, relSubdir)) {
+      alchemyDirGitIgnored = true;
+    }
   }
 
-  const trackedStateFiles = checkGitTrackedAlchemyFiles(rootDir);
+  const trackedStateFiles = checkGitTrackedAlchemyFiles(rootDir, repoRoot);
   const stateFiles = alchemyDirExists ? collectJsonFiles(alchemyDir) : [];
   const unencryptedSecrets: UnencryptedStateSecret[] = [];
   const stateResources: AlchemyGraph["stateContext"]["stateResources"] = [];
@@ -227,7 +277,7 @@ export function enrichGraphWithState(graph: AlchemyGraph): void {
   graph.stateContext = {
     alchemyDirExists,
     alchemyDirGitIgnored,
-    gitignorePath: existsSync(gitignorePath) ? gitignorePath : undefined,
+    gitignorePath: resolvedGitignorePath,
     trackedStateFiles,
     stateFiles,
     unencryptedSecrets,
