@@ -2,6 +2,21 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- **25 new production GCP rules (50 → 75 total rules):**
+  - Cloud Run (`GCP-RUN-001`..`005`): `*.run.app` WAF bypass (`INGRESS_TRAFFIC_ALL` / missing `defaultUriDisabled`), Direct VPC Egress (`ALL_TRAFFIC`), Gen2/scaling/resource bounds, plaintext container env secrets, and shared runtime Service Account workload-isolation auditing.
+  - IAM & Workload Identity Federation (`GCP-IAM-003`..`006`, `GCP-WIF-001`..`002`): dangerous project-wide runtime roles, multi-hop transitive SA-to-deploy takeover detection, custom reader role auditing, static SA key detection, WIF `attributeCondition`, and broad repository WIF principalSet scoping.
+  - Edge / TLS / WAF / CDN (`GCP-LB-001`..`003`, `GCP-WAF-001`..`002`, `GCP-CDN-001`): SSL policy (`TLS_1_2` + `RESTRICTED`), HTTP→HTTPS redirect, TLS 0-RTT replay protection, Cloud Armor WAF attachment/logging, preview-mode / throttle-shadowing / RE2 capturing group checks, and CDN security response headers.
+  - VPC / NAT / SQL / Storage / Scheduler (`GCP-NET-001`..`004`, `GCP-SQL-002`..`003`, `GCP-GCS-003`, `GCP-SCHED-001`).
+- **Full `@alchemy.run/gcp` v2 resource catalog & GCP resource/SA-impersonation graph** (`packages/analyzer-ast/src/catalog.ts`, `gcp-graph.ts`), including `Run.Service`/`Job`, `IAM.*`, `SQL.*`, `SecretManager.*`, `ArtifactRegistry.*`, `Compute.*`, `CertificateManager.*`, `CloudScheduler.Job`, and companion custom providers (`BucketSettings`, `SqlInstanceSettings`, `ServerlessBackendService`, `ProjectAuditConfigs`, `CustomRole`, `SqlJob`).
+- **General AST extractor upgrades:** object & array spread resolution (`...POSTGRES`, `...BUCKET_BASE`, conditional spreads, `as const` unwrapping), data-driven `Effect.forEach` / `for..of` expansion with static `if` guards, `RemovalPolicy.protect()` / helper combinator / stack-level removal policy tracking, and upward monorepo `.git`/`.gitignore` resolution.
+- **TLA-ts formal takeover invariant (`noDeployIdentityTakeover`)** in `alchesec verify` to detect multi-hop `Public Service -> Runtime SA -> Intermediate SA -> Deploy SA` paths.
+
+### Fixed
+- Eliminated false positives on modern `@alchemy.run/gcp` v2 stacks across `GCP-SQL-001` (`ipConfiguration.ipv4Enabled: false` + `sslMode: "ENCRYPTED_ONLY"`), `ALC-RES-001` (`deletionProtectionEnabled`, `RemovalPolicy.protect()`), `GCP-GCS-001`/`002` (CDN buckets, ephemeral `deleteAfterDays`, soft-delete), `GCP-IAM-001` (CDN `legacyObjectReader`), `GCP-FN-001`/`002` (`Run.Service`, `invokerIamDisabled`, `template.serviceAccount`), `GCP-LOG-001` (`ProjectAuditConfigs`), `ALC-SEC-001` (public `*_ACCESS_KEY_ID` `AKIA*` identifiers), named remote `state({ bucketName })`, and non-imported local `function alchemy(...)` helpers.
+
 ## [0.2.1] - 2026-12-21
 
 ### Fixed

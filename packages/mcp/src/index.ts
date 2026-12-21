@@ -127,7 +127,7 @@ export function handleMcpRequest(req: JsonRpcRequest): JsonRpcResponse | null {
       result: {
         protocolVersion: "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "alchesec", version: "0.2.1" },
+        serverInfo: { name: "alchesec", version: "0.3.0" },
       },
     };
   }
