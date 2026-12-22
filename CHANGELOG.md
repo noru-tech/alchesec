@@ -2,6 +2,14 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **`--fail-on` no longer fails open:** severities are matched case-insensitively, `--fail-on=<severity>` is supported, and an unrecognized or missing severity (CLI flag, config `failOn` / rule `severity`, or `Alchesec.guard`) is an error (CLI exit code 2) instead of silently passing the gate.
+- **`alchesec init`:** the generated config no longer imports the unpublished `@alchesec/core` package. Existing configs that import `defineConfig` from it now load, as do `.ts` configs on Node.js 20.
+- **`--fix` output on current Alchemy v2:** Worker, S3, DynamoDB, Lambda, and Firestore fixes now emit the props `@alchemy.run/*` accepts (e.g. `compatibility: { date }`, `versioning: "Enabled"`, `encryption: { sseAlgorithm }`), and the matching rules recognize those props. On Alchemy v2, `GCP-GCS-001` only fixes `uniformBucketLevelAccess`, because the bucket has no `publicAccessPrevention` prop.
+- **`--fix` edits:** existing properties are updated or merged instead of duplicated, and config passed as a variable is left alone instead of gaining extra call arguments.
+
 ## [0.3.3] - 2026-12-21
 
 ### Fixed

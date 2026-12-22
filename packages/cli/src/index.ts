@@ -16,7 +16,9 @@ import {
   evaluateRules,
   formatFormalVerificationMarkdown,
   formatFormalVerificationPretty,
+  InvalidSeverityError,
   loadConfig,
+  parseSeverity,
   runFormalVerification,
   type AuthenticatedEntrypointConfig,
   type FormalVerifyMode,
@@ -115,7 +117,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
     } else if (arg === "--format" || arg === "-f") {
       opts.format = (argv[++i] ?? "pretty") as OutputFormat;
     } else if (arg === "--fail-on") {
-      opts.failOn = argv[++i] as Severity;
+      opts.failOn = parseSeverity(argv[++i], "--fail-on");
+    } else if (arg.startsWith("--fail-on=")) {
+      opts.failOn = parseSeverity(arg.slice("--fail-on=".length), "--fail-on");
     } else if (arg === "--preset") {
       opts.preset = argv[++i] as PresetName;
     } else if (arg === "--stage") {
@@ -280,7 +284,18 @@ function loadGitRefGraph(rootDir: string, baseRef: string) {
   return analyzeAlchemySnippet(combinedCode, `${baseRef}:alchemy.run.ts`);
 }
 
+/** Exit codes: 0 = pass, 1 = findings at or above the threshold, 2 = usage/configuration error. */
 export async function runCli(argv: string[]): Promise<number> {
+  try {
+    return await runCommand(argv);
+  } catch (err) {
+    if (!(err instanceof InvalidSeverityError)) throw err;
+    process.stderr.write(`[alchesec] ${err.message}\n`);
+    return 2;
+  }
+}
+
+async function runCommand(argv: string[]): Promise<number> {
   const opts = parseCliArgs(argv);
 
   if (opts.command === "version") {
@@ -367,9 +382,7 @@ Options:
     }
     writeFileSync(
       cfgPath,
-      `import { defineConfig } from "@alchesec/core";
-
-export default defineConfig({
+      `export default {
   preset: "soc2",
   failOn: "high",
   deep: true,
@@ -379,7 +392,7 @@ export default defineConfig({
   // ignore: [
   //   { ruleId: "CF-R2-001", resourceId: "MarketingAssets", reason: "Public marketing images" }
   // ],
-});
+};
 `,
       "utf8",
     );

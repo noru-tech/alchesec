@@ -171,14 +171,12 @@ export const BrandAssets = Cloudflare.R2.Bucket("BrandAssets", {
 When a public entrypoint enforces authentication in application code outside the IaC directory (e.g. Clerk, Auth0, JWT/session middleware, or API keys), declare it with an audit reason via an inline comment (`// alchesec-auth: <reason>` or `// alchesec-auth ServiceApi, ServiceApp: <reason>`), `--authenticated ServiceApi,ServiceApp`, or `alchesec.config.ts`:
 
 ```ts
-import { defineConfig } from "@alchesec/core";
-
-export default defineConfig({
+export default {
   authenticatedEntrypoints: [
     { resourceId: "ServiceApi", reason: "Clerk JWT + API key auth in apps/api" },
     { resourceId: "ServiceApp", reason: "Clerk session middleware in apps/app" },
   ],
-});
+};
 ```
 
 Declared entrypoints are surfaced in `alchesec verify` assumptions, unguarded sibling services remain checked by `attack-path`, and `iam-escalation` retains defense-in-depth post-auth workload compromise verification.

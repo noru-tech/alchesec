@@ -4,6 +4,8 @@ import type {
   PropertyValue,
   ResourceNode,
   RuleRuntimeConfig,
+  SourceSpan,
+  TextEdit,
 } from "@alchesec/core";
 
 export function isProdContext(
@@ -181,9 +183,46 @@ export function buildRemovalPolicyFix(
   };
 }
 
+function insertIntoObject(src: string, span: SourceSpan, snippet: string): TextEdit | undefined {
+  const rawObj = src.slice(span.startOffset, span.endOffset);
+  if (!rawObj.startsWith("{") || !rawObj.endsWith("}")) return undefined;
+  const inner = rawObj.slice(1, -1).trim();
+  const insertPos = span.endOffset - 1;
+  return {
+    filePath: span.filePath,
+    startOffset: insertPos,
+    endOffset: insertPos,
+    replacement: inner.length === 0 || inner.endsWith(",") ? ` ${snippet} ` : `, ${snippet} `,
+  };
+}
+
+/** The call's only argument is its ID, so a config object can be appended after it. */
+const ID_ONLY_CALL = /\(\s*(?:"[^"\n]*"|'[^'\n]*'|`[^`]*`|[\w$.]+)\s*\)$/;
+
+function appendConfigArgument(
+  resource: ResourceNode,
+  graph: AlchemyGraph,
+  snippet: string,
+): TextEdit | undefined {
+  const callSpan = resource.callSpan;
+  if (!callSpan) return undefined;
+  const src = graph.fileContents[callSpan.filePath];
+  if (!src) return undefined;
+  // `Bucket("A", props)` already has a config argument we cannot edit; adding another breaks the call.
+  if (!ID_ONLY_CALL.test(src.slice(callSpan.startOffset, callSpan.endOffset))) return undefined;
+  const insertPos = callSpan.endOffset - 1;
+  return {
+    filePath: callSpan.filePath,
+    startOffset: insertPos,
+    endOffset: insertPos,
+    replacement: `, { ${snippet} }`,
+  };
+}
+
 /**
  * Builds a syntax-safe byte-span edit that injects a property into a resource's
  * config object (or adds a config object if the constructor only has an ID argument).
+ * Use `buildSetPropertiesFix` when the property may already be present.
  */
 export function buildInsertPropertyFix(
   resource: ResourceNode,
@@ -193,55 +232,95 @@ export function buildInsertPropertyFix(
   safe = true,
 ): FindingFix | undefined {
   const cfgSpan = resource.configObjectSpan;
-  if (cfgSpan) {
-    const src = graph.fileContents[cfgSpan.filePath];
-    if (!src) return undefined;
-    const rawObj = src.slice(cfgSpan.startOffset, cfgSpan.endOffset);
-    if (!rawObj.startsWith("{") || !rawObj.endsWith("}")) return undefined;
+  const src = cfgSpan ? graph.fileContents[cfgSpan.filePath] : undefined;
+  const edit = cfgSpan
+    ? src && insertIntoObject(src, cfgSpan, propertySnippet)
+    : appendConfigArgument(resource, graph, propertySnippet);
+  return edit ? { description, safe, edits: [edit] } : undefined;
+}
 
-    const inner = rawObj.slice(1, -1).trim();
-    const insertPos = cfgSpan.endOffset - 1;
-    const prefix =
-      inner.length === 0
-        ? ` ${propertySnippet} `
-        : inner.endsWith(",")
-          ? ` ${propertySnippet} `
-          : `, ${propertySnippet} `;
+/** Property names mapped to source text, or to a nested patch merged into an existing object. */
+export interface PropertyPatch {
+  [key: string]: string | PropertyPatch;
+}
 
-    return {
-      description,
-      safe,
-      edits: [
-        {
-          filePath: cfgSpan.filePath,
-          startOffset: insertPos,
-          endOffset: insertPos,
-          replacement: prefix,
-        },
-      ],
-    };
+function renderPatch(patch: PropertyPatch): string {
+  return Object.entries(patch)
+    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : `{ ${renderPatch(v)} }`}`)
+    .join(", ");
+}
+
+const PLAIN_LITERAL = /^(?:true|false|null|undefined|-?[\d_.]+|"[^"\n]*"|'[^'\n]*')$/;
+
+/** Returns undefined when an existing value is an expression we must not overwrite. */
+function patchObject(
+  src: string,
+  objSpan: SourceSpan,
+  props: Record<string, PropertyValue>,
+  patch: PropertyPatch,
+): TextEdit[] | undefined {
+  const edits: TextEdit[] = [];
+  const missing: PropertyPatch = {};
+  for (const [key, value] of Object.entries(patch)) {
+    const existing = props[key];
+    const span = existing?.span;
+    const writtenHere =
+      span !== undefined &&
+      span.filePath === objSpan.filePath &&
+      span.startOffset > objSpan.startOffset &&
+      span.endOffset < objSpan.endOffset;
+    if (existing && !span) return undefined;
+    if (!existing || !span || !writtenHere) {
+      // Absent, or inherited from a spread that a trailing property overrides.
+      missing[key] = value;
+      continue;
+    }
+
+    const current = src.slice(span.startOffset, span.endOffset);
+    // Shorthand (`{ versioning }`) has no separate value to replace.
+    if (!src.slice(objSpan.startOffset, span.startOffset).trimEnd().endsWith(":")) return undefined;
+    if (typeof value !== "string" && existing.kind === "object" && current.startsWith("{")) {
+      const nested = patchObject(src, span, existing.properties ?? {}, value);
+      if (!nested) return undefined;
+      edits.push(...nested);
+      continue;
+    }
+    if (!PLAIN_LITERAL.test(current)) return undefined;
+    const replacement = typeof value === "string" ? value : `{ ${renderPatch(value)} }`;
+    if (current === replacement) continue;
+    edits.push({
+      filePath: span.filePath,
+      startOffset: span.startOffset,
+      endOffset: span.endOffset,
+      replacement,
+    });
   }
-
-  const callSpan = resource.callSpan;
-  if (callSpan) {
-    const src = graph.fileContents[callSpan.filePath];
-    if (!src) return undefined;
-    const rawCall = src.slice(callSpan.startOffset, callSpan.endOffset);
-    if (!rawCall.endsWith(")")) return undefined;
-    const insertPos = callSpan.endOffset - 1;
-    return {
-      description,
-      safe,
-      edits: [
-        {
-          filePath: callSpan.filePath,
-          startOffset: insertPos,
-          endOffset: insertPos,
-          replacement: `, { ${propertySnippet} }`,
-        },
-      ],
-    };
+  if (Object.keys(missing).length > 0) {
+    const insert = insertIntoObject(src, objSpan, renderPatch(missing));
+    if (!insert) return undefined;
+    edits.push(insert);
   }
+  return edits;
+}
 
-  return undefined;
+/**
+ * Builds an edit that sets properties on a resource's config object: absent keys are
+ * inserted, plain literals replaced, and nested objects merged, so the result never has
+ * duplicate keys. Offers no fix when the current value is an expression.
+ */
+export function buildSetPropertiesFix(
+  resource: ResourceNode,
+  graph: AlchemyGraph,
+  description: string,
+  patch: PropertyPatch,
+  safe = true,
+): FindingFix | undefined {
+  const cfgSpan = resource.configObjectSpan;
+  if (!cfgSpan) {
+    return buildInsertPropertyFix(resource, graph, description, renderPatch(patch), safe);
+  }
+  const src = graph.fileContents[cfgSpan.filePath];
+  if (!src) return undefined;
+  const edits = patchObject(src, cfgSpan, resource.properties, patch);
+  return edits && edits.length > 0 ? { description, safe, edits } : undefined;
 }

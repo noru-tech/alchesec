@@ -7,7 +7,7 @@ import {
   type SecurityRule,
 } from "@alchesec/core/browser";
 import {
-  buildInsertPropertyFix,
+  buildSetPropertiesFix,
   getBoolProp,
   getNumberProp,
   getObjectProp,
@@ -147,12 +147,14 @@ export const GCP_RULES: SecurityRule[] = [
           docsUrl: ruleDocsUrl("GCP-GCS-001"),
           compliance: { soc2: ["CC6.1"], iso27001: ["A.5.15"], cwe: ["CWE-284"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          // Alchemy v2 has no `publicAccessPrevention` prop on Bucket; only the access-level half is fixable there.
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            "Enforce uniformBucketLevelAccess and publicAccessPrevention",
-            'uniformBucketLevelAccess: true, publicAccessPrevention: "enforced"',
-            true,
+            "Enforce bucket-level access controls",
+            res.alchemyVersion === "v2"
+              ? { uniformBucketLevelAccess: "true" }
+              : { uniformBucketLevelAccess: "true", publicAccessPrevention: '"enforced"' },
           ),
         });
       }
@@ -200,7 +202,7 @@ export const GCP_RULES: SecurityRule[] = [
           docsUrl: ruleDocsUrl("GCP-GCS-002"),
           compliance: { soc2: ["A1.2", "CC6.1"], iso27001: ["A.8.13"], cwe: ["CWE-404"] },
           span: res.source,
-          fix: buildInsertPropertyFix(res, graph, "Enable versioning: true", "versioning: true", true),
+          fix: buildSetPropertiesFix(res, graph, "Enable versioning: true", { versioning: "true" }),
         });
       }
       return findings;
@@ -330,8 +332,12 @@ export const GCP_RULES: SecurityRule[] = [
       for (const res of graph.resources) {
         if (res.resourceType !== "gcp:firestore:database") continue;
         if (!isProdContext(res, graph, config)) continue;
-        const pitr = getBoolProp(res.properties, "pointInTimeRecovery", "pitr");
-        const delProt = getBoolProp(res.properties, "deleteProtection", "deletionProtection");
+        const pitr =
+          getBoolProp(res.properties, "pointInTimeRecovery", "pitr") ??
+          getStringProp(res.properties, "pointInTimeRecoveryEnablement") === "POINT_IN_TIME_RECOVERY_ENABLED";
+        const delProt =
+          getBoolProp(res.properties, "deleteProtection", "deletionProtection") ??
+          getStringProp(res.properties, "deleteProtectionState") === "DELETE_PROTECTION_ENABLED";
         if (pitr === true && delProt === true) continue;
 
         findings.push({
@@ -340,18 +346,22 @@ export const GCP_RULES: SecurityRule[] = [
           severity: "high",
           provider: "gcp",
           resourceId: res.id,
-          message: `Firestore Database "${res.id}" is missing \`pointInTimeRecovery: true\` and/or \`deleteProtection: true\`.`,
+          message: `Firestore Database "${res.id}" is missing Point-in-Time Recovery and/or delete protection.`,
           remediation:
-            "Set `pointInTimeRecovery: true, deleteProtection: true` on production Firestore databases.",
+            'Set `pointInTimeRecoveryEnablement: "POINT_IN_TIME_RECOVERY_ENABLED", deleteProtectionState: "DELETE_PROTECTION_ENABLED"` on production Firestore databases.',
           docsUrl: ruleDocsUrl("GCP-FS-001"),
           compliance: { soc2: ["A1.2"], iso27001: ["A.8.13"], cwe: ["CWE-404"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            "Enable PITR and deleteProtection",
-            "pointInTimeRecovery: true, deleteProtection: true",
-            true,
+            "Enable PITR and delete protection",
+            res.alchemyVersion === "v2"
+              ? {
+                  pointInTimeRecoveryEnablement: '"POINT_IN_TIME_RECOVERY_ENABLED"',
+                  deleteProtectionState: '"DELETE_PROTECTION_ENABLED"',
+                }
+              : { pointInTimeRecovery: "true", deleteProtection: "true" },
           ),
         });
       }

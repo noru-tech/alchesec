@@ -1,5 +1,6 @@
 import {
   evaluateRules,
+  parseSeverity,
   ruleDocsUrl,
   SEVERITY_ORDER,
   type AlchemyGraph,
@@ -198,7 +199,7 @@ export function evaluateRuntimeResources(
     }
   }
 
-  const threshold = options.failOn ?? "high";
+  const threshold = parseSeverity(options.failOn ?? "high", "failOn");
   const blocking = allFindings.filter(
     (f) => SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER[threshold],
   );
@@ -219,7 +220,7 @@ export const Alchesec = {
     const resources = stack.resources ?? [];
     const { passed, findings } = evaluateRuntimeResources(resources, options);
     if (!passed) {
-      const threshold = options.failOn ?? "high";
+      const threshold = parseSeverity(options.failOn ?? "high", "failOn");
       const blocking = findings.filter(
         (f) => SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER[threshold],
       );

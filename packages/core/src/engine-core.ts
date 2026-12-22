@@ -4,7 +4,7 @@ import {
   type ComplianceSummary,
 } from "./compliance.ts";
 import type { AlchesecConfig } from "./config-types.ts";
-import { SEVERITY_ORDER, type AlchemyGraph, type Severity } from "./ir.ts";
+import { parseSeverity, SEVERITY_ORDER, type AlchemyGraph, type Severity } from "./ir.ts";
 import {
   applyAuthenticatedEntrypointsToGraph,
   extractFileSuppressionsWithParser,
@@ -108,6 +108,10 @@ export function evaluateRulesWithParser(
   config: AlchesecConfig = {},
   startedAtMs: number = performance.now(),
 ): ScanResult {
+  const failThreshold = parseSeverity(
+    config.failOn ?? (config.preset === "strict" ? "medium" : "high"),
+    "failOn",
+  );
   const activeRules = rules.filter((rule) => {
     const override = config.rules?.[rule.id];
     if (override?.enabled === false) return false;
@@ -150,12 +154,16 @@ export function evaluateRulesWithParser(
   const rawFindings: Finding[] = [];
   for (const rule of activeRules) {
     const override = config.rules?.[rule.id];
+    const severityOverride =
+      override?.severity === undefined
+        ? undefined
+        : parseSeverity(override.severity, `rules["${rule.id}"]`);
     const emitted = rule.evaluate(evalGraph, {
       stage: config.stage,
       options: override?.options,
     });
     for (const f of emitted) {
-      const severity = override?.severity ?? f.severity;
+      const severity = severityOverride ?? f.severity;
       let suppressed: SuppressionRecord | undefined = f.suppressed;
 
       if (!suppressed && f.span) {
@@ -213,8 +221,6 @@ export function evaluateRulesWithParser(
     bySeverity[f.severity]++;
   }
 
-  const failThreshold =
-    config.failOn ?? (config.preset === "strict" ? "medium" : "high");
   const shouldFail = activeFindings.some(
     (f) => SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER[failThreshold],
   );

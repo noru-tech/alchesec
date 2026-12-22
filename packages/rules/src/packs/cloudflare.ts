@@ -5,7 +5,7 @@ import {
   type SecurityRule,
 } from "@alchesec/core/rule";
 import {
-  buildInsertPropertyFix,
+  buildSetPropertiesFix,
   buildRemovalPolicyFix,
   getBoolProp,
   getObjectProp,
@@ -67,11 +67,18 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
           provider: "cloudflare",
           resourceId: res.id,
           message: `Worker "${res.id}" leaves the public *.workers.dev route enabled in production, bypassing zone-level WAF/Access policies.`,
-          remediation: "Set `url: false` (or `workersDev: false`) on production Workers fronted by custom domains.",
+          remediation: "Set `workersDev: false` (Alchemy v1: `url: false`) on production Workers fronted by custom domains.",
           docsUrl: ruleDocsUrl("CF-WKR-001"),
           compliance: { soc2: ["CC6.6"], iso27001: ["A.8.20"], cwe: ["CWE-284"] },
           span: res.source,
-          fix: buildInsertPropertyFix(res, graph, "Disable workers.dev subdomain (url: false)", "url: false", true),
+          fix: buildSetPropertiesFix(
+            res,
+            graph,
+            "Disable workers.dev subdomain",
+            res.alchemyVersion === "v2"
+              ? { workersDev: "false" }
+              : { url: "false" },
+          ),
         });
       }
       return findings;
@@ -103,16 +110,17 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
           provider: "cloudflare",
           resourceId: res.id,
           message: `Worker "${res.id}" does not pin a \`compatibilityDate\`.`,
-          remediation: 'Pin an explicit `compatibilityDate` (e.g., `"2025-10-01"`) to guarantee deterministic Workers runtime security behavior.',
+          remediation: 'Pin an explicit `compatibility: { date: "2025-10-01" }` (Alchemy v1: `compatibilityDate`) to guarantee deterministic Workers runtime security behavior.',
           docsUrl: ruleDocsUrl("CF-WKR-002"),
           compliance: { soc2: ["CC7.1"], iso27001: ["A.8.8"], cwe: ["CWE-1188"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            'Pin compatibilityDate: "2025-10-01"',
-            'compatibilityDate: "2025-10-01"',
-            true,
+            'Pin compatibility date "2025-10-01"',
+            res.alchemyVersion === "v2"
+              ? { compatibility: { date: '"2025-10-01"' } }
+              : { compatibilityDate: '"2025-10-01"' },
           ),
         });
       }
@@ -513,13 +521,9 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
           docsUrl: ruleDocsUrl("CF-LOG-001"),
           compliance: { soc2: ["CC7.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
-            res,
-            graph,
-            "Enable observability logging",
-            "observability: { enabled: true }",
-            true,
-          ),
+          fix: buildSetPropertiesFix(res, graph, "Enable observability logging", {
+            observability: { enabled: "true" },
+          }),
         });
       }
       return findings;

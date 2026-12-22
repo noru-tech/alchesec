@@ -79,4 +79,15 @@ describe("@alchesec/policy Effect-compatible guardrails", () => {
       ),
     ).not.toThrow();
   });
+
+  test("rejects an unrecognized failOn instead of silently passing the guard", () => {
+    const stack = {
+      resources: [
+        { id: "Open", provider: "aws", resourceType: "aws:s3:bucket", properties: {} } as const,
+      ],
+    };
+    const guard = (failOn: string) => () => Alchesec.guard(stack, { failOn: failOn as "high" });
+    expect(guard("hihg")).toThrow("Expected one of: critical");
+    expect(guard("HIGH")).toThrow(PolicyViolationError);
+  });
 });

@@ -42,9 +42,9 @@
     },
     "packages/cli": {
       "name": "alchesec",
-      "version": "0.1.5",
+      "version": "0.3.3",
       "bin": {
-        "alchesec": "./dist/bin.js",
+        "alchesec": "dist/bin.js",
       },
       "dependencies": {
         "oxc-parser": "^0.61.0",
@@ -59,12 +59,19 @@
         "@alchesec/reporters": "workspace:*",
         "@alchesec/rules": "workspace:*",
       },
+      "peerDependencies": {
+        "tla": ">=0.0.20",
+      },
+      "optionalPeers": [
+        "tla",
+      ],
     },
     "packages/core": {
       "name": "@alchesec/core",
       "version": "0.1.0",
       "dependencies": {
         "oxc-parser": "^0.61.0",
+        "typescript": "^5.8.0",
       },
     },
     "packages/mcp": {

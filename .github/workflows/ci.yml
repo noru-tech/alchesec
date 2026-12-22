@@ -35,3 +35,8 @@ jobs:
           node packages/cli/dist/bin.js --version
           bun packages/cli/dist/bin.js --version
           node -e 'import("./packages/cli/dist/policy.js").then((m) => { if (!m.Alchesec || !m.presets) process.exit(1); })'
+          # `init` must produce a config the published bundle can load outside this workspace
+          dir="$(mktemp -d)"
+          echo 'export {};' > "$dir/alchemy.run.ts"
+          node packages/cli/dist/bin.js init "$dir"
+          node packages/cli/dist/bin.js scan "$dir"

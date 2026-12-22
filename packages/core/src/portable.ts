@@ -342,6 +342,16 @@ export function computeAutofixesInMemory(
         edit.startOffset === edit.endOffset &&
         edit.startOffset === lastStart
       ) {
+        // Two rules adding a config object to the same ID-only call: `, { a }` + `, { b }` => `, { a, b }`
+        const appended = /^, \{ ([\s\S]*) \}$/.exec(replacement);
+        if (appended && current.startsWith(", { ", edit.startOffset)) {
+          current =
+            current.slice(0, edit.startOffset) +
+            `, { ${appended[1]}, ` +
+            current.slice(edit.startOffset + ", { ".length);
+          appliedInFile++;
+          continue;
+        }
         const nextSlice = current.slice(edit.startOffset).trimStart();
         const currTrimmed = replacement.trimEnd();
         if (

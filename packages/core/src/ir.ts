@@ -18,6 +18,28 @@ export const SEVERITY_ORDER: Record<Severity, number> = {
   info: 1,
 };
 
+export class InvalidSeverityError extends Error {
+  constructor(value: unknown, source: string) {
+    super(
+      `Invalid ${source} severity ${JSON.stringify(value) ?? "(missing)"}. Expected one of: ${Object.keys(SEVERITY_ORDER).join(", ")}.`,
+    );
+    this.name = "InvalidSeverityError";
+  }
+}
+
+/**
+ * Normalizes a user-supplied severity (case-insensitive) or throws.
+ * An unrecognized severity must never reach a threshold comparison: it has no
+ * rank, so every comparison is false and the gate silently passes.
+ */
+export function parseSeverity(value: unknown, source: string): Severity {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!Object.hasOwn(SEVERITY_ORDER, normalized)) {
+    throw new InvalidSeverityError(value, source);
+  }
+  return normalized as Severity;
+}
+
 export interface SourceSpan {
   filePath: string;
   startOffset: number;

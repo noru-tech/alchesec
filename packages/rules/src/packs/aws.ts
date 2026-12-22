@@ -5,7 +5,7 @@ import {
   type SecurityRule,
 } from "@alchesec/core/rule";
 import {
-  buildInsertPropertyFix,
+  buildSetPropertiesFix,
   getBoolProp,
   getNumberProp,
   getObjectProp,
@@ -51,13 +51,14 @@ export const AWS_RULES: SecurityRule[] = [
           docsUrl: ruleDocsUrl("AWS-S3-001"),
           compliance: { soc2: ["CC6.1"], iso27001: ["A.5.15"], cis: ["CIS-AWS-2.1.5"], cwe: ["CWE-284"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
-            res,
-            graph,
-            "Enable full S3 publicAccessBlock",
-            "publicAccessBlock: { blockPublicAcls: true, blockPublicPolicy: true, ignorePublicAcls: true, restrictPublicBuckets: true }",
-            true,
-          ),
+          fix: buildSetPropertiesFix(res, graph, "Enable full S3 publicAccessBlock", {
+            publicAccessBlock: {
+              blockPublicAcls: "true",
+              blockPublicPolicy: "true",
+              ignorePublicAcls: "true",
+              restrictPublicBuckets: "true",
+            },
+          }),
         });
       }
       return findings;
@@ -85,16 +86,17 @@ export const AWS_RULES: SecurityRule[] = [
           provider: "aws",
           resourceId: res.id,
           message: `S3 Bucket "${res.id}" does not configure explicit server-side encryption.`,
-          remediation: 'Configure `encryption: { algorithm: "aws:kms" }` (or `"AES256"`).',
+          remediation: 'Configure `encryption: { sseAlgorithm: "aws:kms" }` (or `"AES256"`; Alchemy v1: `algorithm`).',
           docsUrl: ruleDocsUrl("AWS-S3-002"),
           compliance: { soc2: ["CC6.1"], iso27001: ["A.8.24"], cwe: ["CWE-311"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            'Add encryption: { algorithm: "AES256" }',
-            'encryption: { algorithm: "AES256" }',
-            true,
+            "Enable AES256 server-side encryption",
+            res.alchemyVersion === "v2"
+              ? { encryption: { sseAlgorithm: '"AES256"' } }
+              : { encryption: { algorithm: '"AES256"' } },
           ),
         });
       }
@@ -116,6 +118,7 @@ export const AWS_RULES: SecurityRule[] = [
         if (!isProdContext(res, graph, config)) continue;
         const versioning =
           getBoolProp(res.properties, "versioning", "versioned") === true ||
+          getStringProp(res.properties, "versioning")?.toLowerCase() === "enabled" ||
           getStringProp(getObjectProp(res.properties, "versioning") ?? {}, "status")?.toLowerCase() === "enabled";
         const enforceSsl = getBoolProp(res.properties, "enforceSSL", "enforceTls");
         if (versioning && enforceSsl !== false) continue;
@@ -127,16 +130,18 @@ export const AWS_RULES: SecurityRule[] = [
           provider: "aws",
           resourceId: res.id,
           message: `S3 Bucket "${res.id}" is missing versioning or enforces insecure HTTP transport.`,
-          remediation: "Set `versioning: true` and `enforceSSL: true` on production S3 buckets.",
+          remediation: 'Set `versioning: "Enabled"` (Alchemy v1: `versioning: true`) and require HTTPS on production S3 buckets.',
           docsUrl: ruleDocsUrl("AWS-S3-003"),
           compliance: { soc2: ["CC6.7", "A1.2"], iso27001: ["A.8.13", "A.8.24"], cwe: ["CWE-319"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          // Alchemy v2 has no TLS-only prop on Bucket, so there `enforceSSL: false` needs a bucket policy instead.
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            "Enable versioning and enforceSSL",
-            "versioning: true, enforceSSL: true",
-            true,
+            "Enable versioning",
+            res.alchemyVersion === "v2"
+              ? { versioning: '"Enabled"' }
+              : { versioning: "true", enforceSSL: "true" },
           ),
         });
       }
@@ -267,6 +272,7 @@ export const AWS_RULES: SecurityRule[] = [
           res.properties.tracing ||
             res.properties.tracingConfig ||
             res.properties.logRetentionDays ||
+            res.properties.logging ||
             res.properties.deadLetterQueue,
         );
         if (hasObservability) continue;
@@ -278,16 +284,17 @@ export const AWS_RULES: SecurityRule[] = [
           provider: "aws",
           resourceId: res.id,
           message: `Production Lambda "${res.id}" does not configure tracing, log retention, or a dead-letter queue.`,
-          remediation: 'Set `tracing: "Active"` and `logRetentionDays: 90` for production auditability.',
+          remediation: 'Set `tracing: "Active"` and `logging: { retention: "90 days" }` for production auditability.',
           docsUrl: ruleDocsUrl("AWS-LAM-002"),
           compliance: { soc2: ["CC7.2", "A1.2"], iso27001: ["A.8.15"], cwe: ["CWE-778"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            'Add tracing: "Active", logRetentionDays: 90',
-            'tracing: "Active", logRetentionDays: 90',
-            true,
+            "Enable X-Ray tracing and 90-day log retention",
+            res.alchemyVersion === "v2"
+              ? { tracing: '"Active"', logging: { retention: '"90 days"' } }
+              : { tracing: '"Active"', logRetentionDays: "90" },
           ),
         });
       }
@@ -308,7 +315,12 @@ export const AWS_RULES: SecurityRule[] = [
       for (const res of graph.resources) {
         if (res.resourceType !== "aws:dynamodb:table") continue;
         if (!isProdContext(res, graph, config)) continue;
-        const pitr = getBoolProp(res.properties, "pointInTimeRecovery", "pitr");
+        const pitr =
+          getBoolProp(res.properties, "pointInTimeRecovery", "pitr") ??
+          getBoolProp(
+            getObjectProp(res.properties, "pointInTimeRecoverySpecification") ?? {},
+            "pointInTimeRecoveryEnabled",
+          );
         if (pitr === true) continue;
 
         findings.push({
@@ -317,17 +329,18 @@ export const AWS_RULES: SecurityRule[] = [
           severity: "high",
           provider: "aws",
           resourceId: res.id,
-          message: `DynamoDB Table "${res.id}" does not enable \`pointInTimeRecovery: true\`.`,
-          remediation: "Set `pointInTimeRecovery: true` (and KMS encryption where required).",
+          message: `DynamoDB Table "${res.id}" does not enable Point-in-Time Recovery.`,
+          remediation: "Set `pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true }` (and KMS encryption where required).",
           docsUrl: ruleDocsUrl("AWS-DDB-001"),
           compliance: { soc2: ["A1.2", "CC6.1"], iso27001: ["A.8.13", "A.8.24"], cwe: ["CWE-404"] },
           span: res.source,
-          fix: buildInsertPropertyFix(
+          fix: buildSetPropertiesFix(
             res,
             graph,
-            "Enable pointInTimeRecovery: true",
-            "pointInTimeRecovery: true",
-            true,
+            "Enable Point-in-Time Recovery",
+            res.alchemyVersion === "v2"
+              ? { pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: "true" } }
+              : { pointInTimeRecovery: "true" },
           ),
         });
       }
@@ -451,13 +464,9 @@ export const AWS_RULES: SecurityRule[] = [
           span: res.source,
           fix:
             res.resourceType === "aws:sqs:queue"
-              ? buildInsertPropertyFix(
-                  res,
-                  graph,
-                  "Enable sqsManagedSseEnabled: true",
-                  "sqsManagedSseEnabled: true",
-                  true,
-                )
+              ? buildSetPropertiesFix(res, graph, "Enable sqsManagedSseEnabled: true", {
+                  sqsManagedSseEnabled: "true",
+                })
               : undefined,
         });
       }
