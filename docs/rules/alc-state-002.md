@@ -10,7 +10,7 @@
 
 ## Summary
 
-Scans .alchemy/state/*.json for sensitive values stored outside Alchemy's encrypted secret envelope.
+Scans .alchemy/state/*.json for sensitive values stored outside Alchemy's encrypted secret envelope, including `Redacted` values, which Alchemy v2 writes in plaintext unless StateEncryption is configured.
 
 ## Compliance & Security Mappings
 

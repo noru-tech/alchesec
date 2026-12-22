@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import type {
   AlchemyGraph,
   PlanDiffSummary,
@@ -5,6 +6,7 @@ import type {
   PrivilegeEscalationChange,
   PrivilegeLevel,
 } from "@alchesec/core";
+import { classifyResourceType, looksStatefulByName } from "./resource-type.ts";
 
 const PRIVILEGE_RANK: Record<PrivilegeLevel, number> = {
   unknown: 0,
@@ -29,13 +31,30 @@ function computeBlastRadius(
   return "low";
 }
 
+/** Whether an ID is still written as a string literal somewhere in the scanned source. */
+function isMentionedInSource(graph: AlchemyGraph, id: string): boolean {
+  return Object.values(graph.fileContents).some((src) =>
+    ['"', "'", "`"].some((quote) => src.includes(`${quote}${id}${quote}`)),
+  );
+}
+
 /**
  * Compares desired AST resources against existing `.alchemy/state/*.json` snapshot
  * to surface destructive deletions of stateful resources without needing cloud credentials.
+ *
+ * Pass `stage` to ignore state rows of other stages. A row counts as deleted only when neither
+ * its ID nor an enclosing namespace appears in source: resource types missing from the catalog,
+ * and children created by constructs (`Site/Bucket`), are not extracted as AST resources.
  */
-export function computeStateVsAstDiff(graph: AlchemyGraph): PlanDiffSummary {
+export function computeStateVsAstDiff(
+  graph: AlchemyGraph,
+  options: { stage?: string } = {},
+): PlanDiffSummary {
+  const stateRows = graph.stateContext.stateResources.filter(
+    (s) => !options.stage || !s.stage || s.stage === options.stage,
+  );
   const desiredIds = new Set(graph.resources.map((r) => r.id));
-  const stateById = new Map(graph.stateContext.stateResources.map((s) => [s.id, s]));
+  const stateById = new Map(stateRows.map((s) => [s.id, s]));
 
   const changes: PlanResourceChange[] = [];
 
@@ -59,15 +78,25 @@ export function computeStateVsAstDiff(graph: AlchemyGraph): PlanDiffSummary {
     }
   }
 
-  for (const stateRes of graph.stateContext.stateResources) {
-    if (!desiredIds.has(stateRes.id)) {
+  const seenDeletes = new Set<string>();
+  for (const stateRes of stateRows) {
+    // The same resource is stored once per stage.
+    const key = `${stateRes.fqn ?? stateRes.id}|${stateRes.resourceType}`;
+    const idPath = [stateRes.id, ...(stateRes.fqn?.split("/") ?? [])];
+    if (
+      !seenDeletes.has(key) &&
+      !idPath.some((id) => desiredIds.has(id) || isMentionedInSource(graph, id))
+    ) {
+      seenDeletes.add(key);
+      // Alchemy orphans "retain" resources and refuses to delete "protect" ones.
+      const kept = stateRes.removalPolicy === "retain" || stateRes.removalPolicy === "protect";
       changes.push({
         resourceId: stateRes.id,
         resourceType: stateRes.resourceType,
         provider: stateRes.provider,
-        action: "delete",
+        action: kept ? "noop" : "delete",
         isStateful: stateRes.isStateful,
-        details: `Present in ${stateRes.stateFile} but removed from Alchemy source`,
+        details: `Present in ${stateRes.stateFile} but removed from Alchemy source${kept ? ` (kept by removal policy "${stateRes.removalPolicy}")` : ""}`,
       });
     }
   }
@@ -188,49 +217,151 @@ export function compareGraphs(
   };
 }
 
+/** The text is not a plan, or its destructive rows could not all be read. */
+export class InvalidPlanError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPlanError";
+  }
+}
+
+const V2_ACTIONS: Record<string, PlanResourceChange["action"]> = {
+  create: "create",
+  update: "update",
+  adopted: "update",
+  replace: "replace",
+  delete: "delete",
+  // Dropped from state while the cloud resource is kept (removal policy "retain").
+  orphaned: "noop",
+  noop: "noop",
+};
+
+function resolvePlannedType(
+  fqn: string,
+  graph: AlchemyGraph | undefined,
+): Pick<PlanResourceChange, "resourceType" | "provider" | "isStateful"> | undefined {
+  const logicalId = fqn.slice(fqn.lastIndexOf("/") + 1);
+  const rows = graph?.stateContext.stateResources ?? [];
+  const found =
+    rows.find((s) => s.fqn === fqn) ??
+    rows.find((s) => s.id === logicalId) ??
+    graph?.resources.find((r) => r.id === logicalId);
+  return (
+    found && {
+      resourceType: found.resourceType,
+      provider: found.provider,
+      isStateful: found.isStateful,
+    }
+  );
+}
+
 /**
- * Parses `alchemy plan` stdout lines (e.g. "+ create ...", "- delete ...", "~ replace ...")
- * into a structured PlanDiffSummary.
+ * Alchemy v2 rows are `[<FQN>] <action>`, with an optional `(local)`-style mode note. They carry
+ * no resource type, so it is looked up in state and source.
  */
-export function parseAlchemyPlanOutput(stdout: string): PlanDiffSummary {
+function parseV2Plan(lines: string[], graph: AlchemyGraph | undefined): PlanResourceChange[] {
+  const rowRegex =
+    /^\[([^\]]+)\] (create|update|adopted|replace|delete|orphaned|noop)((?: \([^)]*\))*)$/;
+  const expected = { replace: 0, delete: 0 };
+  const parsed = { replace: 0, delete: 0 };
   const changes: PlanResourceChange[] = [];
+  let currentFqn: string | undefined;
+
+  for (const line of lines) {
+    if (line.startsWith("Plan:")) {
+      for (const [, count, action] of line.matchAll(/(\d+) to (replace|delete)\b/g)) {
+        expected[action as keyof typeof expected] += Number(count);
+      }
+      continue;
+    }
+    const match = rowRegex.exec(line);
+    if (!match) continue;
+    const fqn = match[1]!;
+    const word = match[2]!;
+
+    // Binding rows (`[Api/Uploads] create`) follow their resource. Removed ones print "unbind",
+    // so a delete or replace row is always a resource.
+    const isBinding =
+      currentFqn !== undefined &&
+      fqn.startsWith(`${currentFqn}/`) &&
+      (word === "create" || word === "update" || word === "noop");
+    if (isBinding) continue;
+    currentFqn = fqn;
+
+    if (word === "replace" || word === "delete") parsed[word]++;
+    const known = resolvePlannedType(fqn, graph);
+    const looksStateful = !known && looksStatefulByName(fqn);
+    changes.push({
+      resourceId: fqn,
+      ...(known ?? {
+        resourceType: "unknown type",
+        provider: "alchemy",
+        isStateful: looksStateful,
+        typeUnresolved: true,
+      }),
+      action: V2_ACTIONS[word]!,
+      details: line,
+    });
+  }
+
+  for (const action of ["delete", "replace"] as const) {
+    if (parsed[action] !== expected[action]) {
+      throw new InvalidPlanError(
+        `Plan announces ${expected[action]} resource(s) to ${action}, but ${parsed[action]} could be read. Pipe the complete, unmodified output of \`alchemy plan\`.`,
+      );
+    }
+  }
+  return changes;
+}
+
+/** Older symbol-style rows: "+ create Id (type)", "- delete Id (type)", "[delete] Id (type)". */
+function parseLegacyPlan(lines: string[]): PlanResourceChange[] {
   const lineRegex =
     /^\s*(?:([+\-~!])|\[(create|update|replace|delete|destroy)\])\s*(create|update|replace|delete|destroy)?\s+([A-Za-z0-9_.:/-]+)(?:\s+\(([^)]+)\))?/i;
-
-  for (const rawLine of stdout.split(/\r?\n/)) {
-    const match = lineRegex.exec(rawLine.trim());
+  const changes: PlanResourceChange[] = [];
+  for (const line of lines) {
+    const match = lineRegex.exec(line);
     if (!match) continue;
-
     const symbol = match[1];
     const word = (match[2] ?? match[3] ?? "").toLowerCase();
     let action: PlanResourceChange["action"] = "update";
     if (symbol === "+" || word === "create") action = "create";
     else if (symbol === "-" || word === "delete" || word === "destroy") action = "delete";
     else if (symbol === "!" || word === "replace") action = "replace";
-    else if (symbol === "~" || word === "update") action = "update";
 
-    const resourceId = match[4] ?? "unknown";
+    const resourceId = match[4]!;
     const resourceType = match[5] ?? resourceId;
-    const isStateful =
-      /(bucket|database|d1|r2|s3|dynamo|rds|firestore|sql|storage|table|queue)/i.test(
-        `${resourceId} ${resourceType}`,
-      );
-    const provider = /cloudflare|r2|d1|worker|kv/i.test(resourceType)
-      ? "cloudflare"
-      : /aws|s3|lambda|dynamo|rds|iam|vpc/i.test(resourceType)
-        ? "aws"
-        : /gcp|gcs|firestore|cloudrun|pubsub/i.test(resourceType)
-          ? "gcp"
-          : "alchemy";
-
+    const { provider, isStateful } = classifyResourceType(resourceType);
     changes.push({
       resourceId,
       resourceType,
       provider,
       action,
-      isStateful,
-      details: rawLine.trim(),
+      isStateful: isStateful || looksStatefulByName(resourceId),
+      details: line.trim(),
     });
+  }
+  return changes;
+}
+
+/**
+ * Parses `alchemy plan` output into a PlanDiffSummary. `graph` supplies the resource types,
+ * which Alchemy v2 plans do not print.
+ *
+ * Throws InvalidPlanError instead of returning an empty (passing) diff when the text is not a plan.
+ */
+export function parseAlchemyPlanOutput(stdout: string, graph?: AlchemyGraph): PlanDiffSummary {
+  const lines = stripVTControlCharacters(stdout)
+    .split(/\r?\n/)
+    // Non-interactive output prefixes every line: `[12:00:00.000] INFO: `
+    .map((line) => line.replace(/^\[\d{2}:\d{2}:\d{2}\.\d{3}\] [A-Z]+: /, "").trimEnd());
+
+  const isV2 = lines.some((line) => line.startsWith("Plan:"));
+  const changes = isV2 ? parseV2Plan(lines, graph) : parseLegacyPlan(lines);
+  if (!isV2 && changes.length === 0) {
+    throw new InvalidPlanError(
+      "No Alchemy plan found on stdin. Check that `alchemy plan` succeeded, and do not use --log-format json.",
+    );
   }
 
   return {

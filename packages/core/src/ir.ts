@@ -151,6 +151,11 @@ export interface StateHygieneContext {
     provider: CloudProvider;
     isStateful: boolean;
     stateFile: string;
+    /** Namespace path + logical ID (Alchemy v2), e.g. "Media/Uploads" */
+    fqn?: string;
+    /** Stage directory the row was stored under (Alchemy v2) */
+    stage?: string;
+    removalPolicy?: string;
   }>;
 }
 
@@ -162,6 +167,8 @@ export interface PlanResourceChange {
   provider: CloudProvider;
   action: PlanAction;
   isStateful: boolean;
+  /** The plan names the resource but its type could not be determined from source or state. */
+  typeUnresolved?: boolean;
   details?: string;
 }
 

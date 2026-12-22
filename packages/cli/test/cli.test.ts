@@ -98,3 +98,27 @@ export default defineConfig({ failOn, authenticatedEntrypoints: [{ resourceId: "
     expect(loadConfig(dir)).rejects.toThrow("boom");
   });
 });
+
+describe("analyze-plan", () => {
+  // stdin is process-wide, so run the real entrypoint.
+  const analyze = (plan: string) =>
+    Bun.spawnSync(["bun", join(import.meta.dir, "../src/bin.ts"), "analyze-plan", dir, "--fail-on", "critical"], {
+      stdin: Buffer.from(plan),
+    });
+  const DELETE_DB = "[19:27:14.169] INFO: Plan: 1 to delete\n[19:27:14.169] INFO: [UsersDb] delete\n";
+
+  test("fails on a destructive plan, and errors on input that is not a plan", () => {
+    expect(analyze(DELETE_DB).exitCode).toBe(1);
+    const invalid = analyze("");
+    expect(invalid.exitCode).toBe(2);
+    expect(invalid.stderr.toString()).toContain("No Alchemy plan found");
+  });
+
+  test("honors ignore entries from the config file", () => {
+    writeFileSync(
+      join(dir, ".alchesecrc.json"),
+      JSON.stringify({ ignore: [{ ruleId: "ALC-PLAN-001", resourceId: "UsersDb", reason: "Migrated" }] }),
+    );
+    expect(analyze(DELETE_DB).exitCode).toBe(0);
+  });
+});
