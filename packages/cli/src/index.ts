@@ -9,6 +9,7 @@ import {
   compareGraphs,
   computeStateVsAstDiff,
   enrichGraphWithState,
+  InvalidPlanError,
   parseAlchemyPlanOutput,
 } from "@alchesec/analyzer-state";
 import {
@@ -20,6 +21,7 @@ import {
   loadConfig,
   parseSeverity,
   runFormalVerification,
+  type AlchesecConfig,
   type AuthenticatedEntrypointConfig,
   type FormalVerifyMode,
   type PresetName,
@@ -205,11 +207,9 @@ function mergeAuthenticatedEntrypoints(
   return merged.length > 0 ? merged : undefined;
 }
 
-export async function runScan(opts: CliOptions): Promise<{ exitCode: number; result: ScanResult }> {
-  const started = performance.now();
-  const rootDir = resolve(opts.target || ".");
+async function loadMergedConfig(opts: CliOptions, rootDir: string): Promise<AlchesecConfig> {
   const fileConfig = await loadConfig(rootDir);
-  const mergedConfig = {
+  return {
     ...fileConfig,
     deep: opts.deep || fileConfig.deep,
     failOn: opts.failOn ?? fileConfig.failOn,
@@ -220,6 +220,12 @@ export async function runScan(opts: CliOptions): Promise<{ exitCode: number; res
       opts.authenticated,
     ),
   };
+}
+
+export async function runScan(opts: CliOptions): Promise<{ exitCode: number; result: ScanResult }> {
+  const started = performance.now();
+  const rootDir = resolve(opts.target || ".");
+  const mergedConfig = await loadMergedConfig(opts, rootDir);
 
   const graph = analyzeAlchemyProject(rootDir, {
     deep: mergedConfig.deep,
@@ -227,7 +233,7 @@ export async function runScan(opts: CliOptions): Promise<{ exitCode: number; res
   });
   enrichGraphWithState(graph);
   if (graph.stateContext.stateResources.length > 0) {
-    graph.planDiff = computeStateVsAstDiff(graph);
+    graph.planDiff = computeStateVsAstDiff(graph, { stage: mergedConfig.stage });
   }
 
   const result = evaluateRules(graph, ALL_RULES, mergedConfig, started);
@@ -289,7 +295,7 @@ export async function runCli(argv: string[]): Promise<number> {
   try {
     return await runCommand(argv);
   } catch (err) {
-    if (!(err instanceof InvalidSeverityError)) throw err;
+    if (!(err instanceof InvalidSeverityError || err instanceof InvalidPlanError)) throw err;
     process.stderr.write(`[alchesec] ${err.message}\n`);
     return 2;
   }
@@ -457,22 +463,18 @@ Options:
   if (opts.command === "diff") {
     const started = performance.now();
     const rootDir = resolve(opts.target || ".");
-    const headGraph = analyzeAlchemyProject(rootDir, { deep: true });
+    const config = await loadMergedConfig(opts, rootDir);
+    const headGraph = analyzeAlchemyProject(rootDir, { deep: true, stage: config.stage });
     enrichGraphWithState(headGraph);
 
     if (opts.baseRef) {
       const baseGraph = loadGitRefGraph(rootDir, opts.baseRef);
       headGraph.planDiff = compareGraphs(baseGraph, headGraph);
     } else {
-      headGraph.planDiff = computeStateVsAstDiff(headGraph);
+      headGraph.planDiff = computeStateVsAstDiff(headGraph, { stage: config.stage });
     }
 
-    const result = evaluateRules(
-      headGraph,
-      ALL_RULES,
-      { deep: true, failOn: opts.failOn, preset: opts.preset, stage: opts.stage },
-      started,
-    );
+    const result = evaluateRules(headGraph, ALL_RULES, { ...config, deep: true }, started);
     emitOutput(renderReport(result, opts), opts.outputFile);
     return result.shouldFail ? 1 : 0;
   }
@@ -480,15 +482,12 @@ Options:
   if (opts.command === "analyze-plan") {
     const started = performance.now();
     const stdinText = await readAllStdin();
-    const graph = analyzeAlchemyProject(resolve(opts.target || "."), { deep: opts.deep });
+    const rootDir = resolve(opts.target || ".");
+    const config = await loadMergedConfig(opts, rootDir);
+    const graph = analyzeAlchemyProject(rootDir, { deep: config.deep, stage: config.stage });
     enrichGraphWithState(graph);
-    graph.planDiff = parseAlchemyPlanOutput(stdinText);
-    const result = evaluateRules(
-      graph,
-      ALL_RULES,
-      { deep: opts.deep, failOn: opts.failOn, preset: opts.preset, stage: opts.stage },
-      started,
-    );
+    graph.planDiff = parseAlchemyPlanOutput(stdinText, graph);
+    const result = evaluateRules(graph, ALL_RULES, config, started);
     emitOutput(renderReport(result, opts), opts.outputFile);
     return result.shouldFail ? 1 : 0;
   }

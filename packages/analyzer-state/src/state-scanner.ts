@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type {
   AlchemyGraph,
-  CloudProvider,
   UnencryptedStateSecret,
 } from "@alchesec/core";
+import { classifyResourceType } from "./resource-type.ts";
 
 const SENSITIVE_KEY_PATTERN =
   /(secret|password|passwd|token|api[_-]?key|private[_-]?key|access[_-]?key|auth[_-]?token|connection[_-]?string|database[_-]?url|db[_-]?url|webhook[_-]?secret|jwt|signing[_-]?key)/i;
@@ -27,34 +27,21 @@ function maskValue(raw: string): string {
 function isEncryptedEnvelope(obj: Record<string, unknown>): boolean {
   return (
     "@secret" in obj ||
+    "__sealed__" in obj ||
     "__alchemy_secret__" in obj ||
     ("ciphertext" in obj && "iv" in obj) ||
     ("encrypted" in obj && obj.encrypted === true)
   );
 }
 
-function inferProviderFromStateType(typeStr: string): {
-  provider: CloudProvider;
-  isStateful: boolean;
-} {
-  const t = typeStr.toLowerCase();
-  const isStateful =
-    /(bucket|database|d1|r2|kv|s3|dynamodb|rds|firestore|sql|storage|queue|pubsub|table)/i.test(
-      t,
-    );
-  if (t.includes("cloudflare") || t.includes("r2") || t.includes("d1") || t.includes("worker")) {
-    return { provider: "cloudflare", isStateful };
-  }
-  if (t.includes("aws") || t.includes("s3") || t.includes("lambda") || t.includes("dynamo")) {
-    return { provider: "aws", isStateful };
-  }
-  if (t.includes("gcp") || t.includes("google") || t.includes("firestore") || t.includes("gcs")) {
-    return { provider: "gcp", isStateful };
-  }
-  if (t.includes("docker")) {
-    return { provider: "docker", isStateful };
-  }
-  return { provider: "alchemy", isStateful };
+/** Marker Alchemy v2 writes for `Redacted` values. The value inside is plaintext. */
+const REDACTED_MARKER = "__redacted__";
+
+/** First line of a state file sealed by Alchemy v2 StateEncryption; the JSON body follows it. */
+const SEALED_PREFIX = "alchemy:sealed:";
+
+function parseStateFile(raw: string): unknown {
+  return JSON.parse(raw.startsWith(SEALED_PREFIX) ? raw.slice(raw.indexOf("\n") + 1) : raw);
 }
 
 function walkStateObject(
@@ -108,6 +95,19 @@ function walkStateObject(
     const record = value as Record<string, unknown>;
     if (isEncryptedEnvelope(record)) {
       // Encrypted secret envelope — safe!
+      return;
+    }
+    if (REDACTED_MARKER in record) {
+      const inner = record[REDACTED_MARKER];
+      if (inner === null || inner === undefined || inner === "") return;
+      findings.push({
+        stateFile,
+        resourceId,
+        keyPath: pathParts.join("."),
+        // Known secrets: reveal nothing unless long enough that two characters per end are harmless.
+        maskedPreview: typeof inner === "string" && inner.length >= 16 ? maskValue(inner) : "***",
+        reason: "Redacted value stored in plaintext because the state store has no StateEncryption",
+      });
       return;
     }
     for (const [k, v] of Object.entries(record)) {
@@ -235,7 +235,7 @@ export function enrichGraphWithState(graph: AlchemyGraph): void {
     let parsed: unknown;
     try {
       const raw = readFileSync(stateFile, "utf8");
-      parsed = JSON.parse(raw);
+      parsed = parseStateFile(raw);
     } catch {
       continue;
     }
@@ -244,32 +244,27 @@ export function enrichGraphWithState(graph: AlchemyGraph): void {
     const obj = parsed as Record<string, unknown>;
     const relFile = relative(rootDir, stateFile);
 
-    // Alchemy state files may represent a single resource ({ id, kind/type, props, output })
-    // or a map of resources ({ resources: { ... } })
-    const resourceId =
-      typeof obj.id === "string"
-        ? obj.id
-        : typeof obj.fqn === "string"
-          ? obj.fqn
-          : relFile.replace(/\.json$/, "");
+    // v2 rows: { fqn, logicalId, resourceType, ... } with `kind` absent, "resource", or "action".
+    // v1 rows: { id, fqn, kind: "cloudflare::Worker", ... }.
+    // Other files (`__stack_output__.json`, `state.format.json`) are scanned for secrets only.
+    const str = (key: string) => (typeof obj[key] === "string" ? (obj[key] as string) : undefined);
+    const rowId = str("logicalId") ?? str("id") ?? str("fqn");
+    const resourceId = rowId ?? relFile.replace(/\.json$/, "");
+    const kind = str("kind");
+    const typeStr = str("resourceType") ?? (kind === "resource" ? undefined : kind) ?? str("type");
 
-    const typeStr =
-      typeof obj.kind === "string"
-        ? obj.kind
-        : typeof obj.type === "string"
-          ? obj.type
-          : typeof obj.resourceType === "string"
-            ? obj.resourceType
-            : "alchemy:resource";
-
-    const inferred = inferProviderFromStateType(typeStr);
-    stateResources.push({
-      id: resourceId,
-      resourceType: typeStr,
-      provider: inferred.provider,
-      isStateful: inferred.isStateful,
-      stateFile: relFile,
-    });
+    if (rowId && typeStr && kind !== "action") {
+      const isV2 = str("logicalId") !== undefined;
+      stateResources.push({
+        id: rowId,
+        resourceType: typeStr,
+        ...classifyResourceType(typeStr),
+        stateFile: relFile,
+        // .alchemy/state/<stack>/<stage>/<fqn>.json
+        ...(isV2 && { fqn: str("fqn"), stage: basename(dirname(stateFile)) }),
+        removalPolicy: str("removalPolicy"),
+      });
+    }
 
     walkStateObject(obj, [], stateFile, resourceId, unencryptedSecrets);
   }
