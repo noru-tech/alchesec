@@ -23,7 +23,7 @@
 
   <!-- Header -->
   <text x="26" y="96" class="mono" font-weight="600" fill="#f7f8f8">alchesec</text>
-  <text x="96" y="96" class="mono" fill="#6b7280">v0.3.1 · Alchemy v2 · 1 file · 5 resources · 78 rules · 4 ms</text>
+  <text x="96" y="96" class="mono" fill="#6b7280">v0.4.0 · Alchemy v2 · 1 file · 5 resources · 78 rules · 4 ms</text>
 
   <!-- Finding 1 -->
   <circle cx="32" cy="128" r="4" fill="#e5484d"/>

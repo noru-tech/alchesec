@@ -305,7 +305,7 @@ async function runCommand(argv: string[]): Promise<number> {
   const opts = parseCliArgs(argv);
 
   if (opts.command === "version") {
-    process.stdout.write("alchesec 0.3.3\n");
+    process.stdout.write("alchesec 0.4.0\n");
     return 0;
   }
 
