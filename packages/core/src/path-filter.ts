@@ -11,7 +11,11 @@ const TOKEN = /\*\*\/|\*\*|[\\^$.|+()[\]{}*?,]/g;
  * last segment has no wildcard may name a directory, and then covers everything below it.
  */
 function globToRegExp(pattern: string): RegExp {
-  const glob = pattern.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  // Drops a leading "./" and any leading or trailing "/".
+  const glob = pattern
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".")
+    .join("/");
   const hasBraces = /\{[^{}]*\}/.test(glob);
   const source = glob.replace(TOKEN, (token) => {
     if (token === "**/") return "(?:.*/)?";
