@@ -599,4 +599,20 @@ await app.finalize();
       expect(r.activeFindings.map((f) => f.ruleId)).toContain("CF-WKR-001");
     }
   });
+
+  test.each([
+    [`{ domain: "api.example.com" }`, true],
+    [`{ domain: { name: "api.example.com" }, workersDev: { previewsEnabled: false } }`, true],
+    [`{ workersDev: { enabled: true } }`, true],
+    [`{ domain: "api.example.com", workersDev: false }`, false],
+    [`{ domain: "api.example.com", workersDev: { enabled: false } }`, false],
+    [`{ domain: null }`, false],
+    [`{}`, false],
+  ] as Array<[string, boolean]>)("CF-WKR-001 on Alchemy v2 Worker props %s: %p", (props, flagged) => {
+    const graph = analyzeAlchemySnippet(
+      `import * as Cloudflare from "@alchemy.run/cloudflare";\nexport const Api = Cloudflare.Worker("Api", ${props});\n`,
+    );
+    const ids = evaluateRules(graph, ALL_RULES, { stage: "prod" }).activeFindings.map((f) => f.ruleId);
+    expect(ids.includes("CF-WKR-001")).toBe(flagged);
+  });
 });

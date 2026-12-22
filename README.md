@@ -148,12 +148,19 @@ const requireOwnerTag = definePolicy({
       : undefined,
 });
 
-Alchesec.guard(stackManifest, {
-  presets: [presets.soc2],
-  customPolicies: [requireOwnerTag],
-  failOn: "high",
-});
+// alchemy.run.ts: call it last, once every resource is declared
+export default Alchemy.Stack("app", { providers, state }, Effect.gen(function* () {
+  yield* Cloudflare.R2.Bucket("Assets", {});
+
+  Alchesec.guard(yield* Stack, { // import { Stack } from "alchemy/Stack"
+    presets: [presets.soc2],
+    customPolicies: [requireOwnerTag],
+    failOn: "high",
+  });
+}));
 ```
+
+A violation throws before `alchemy plan` or `alchemy deploy` contacts a cloud API. The stage is taken from the stack. You can also pass a plain manifest: `{ resources: [{ id, provider, resourceType, properties }] }`.
 
 ---
 

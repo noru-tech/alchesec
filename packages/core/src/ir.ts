@@ -18,6 +18,11 @@ export const SEVERITY_ORDER: Record<Severity, number> = {
   info: 1,
 };
 
+/** Input the user must correct. The CLI reports it without a stack trace and exits 2. */
+export class InvalidInputError extends Error {
+  override name = "InvalidInputError";
+}
+
 export class InvalidSeverityError extends Error {
   constructor(value: unknown, source: string) {
     super(
@@ -193,6 +198,8 @@ export interface AlchemyGraph {
   detectedVersion: AlchemyVersion;
   filesScanned: string[];
   fileContents: Record<string, string>;
+  /** Files left out by the `include` / `exclude` config. */
+  filesExcluded?: string[];
   stacks: StackNode[];
   resources: ResourceNode[];
   bindings: BindingEdge[];

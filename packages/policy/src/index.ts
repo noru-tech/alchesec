@@ -1,3 +1,5 @@
+import { lookupResourceCatalog } from "@alchesec/analyzer-ast/catalog";
+import { classifyResourceType } from "@alchesec/analyzer-state/resource-type";
 import {
   evaluateRules,
   parseSeverity,
@@ -77,26 +79,70 @@ export class PolicyViolationError extends Error {
   }
 }
 
-function toPropertyValue(val: unknown): PropertyValue {
+/** The parts of a resolved Alchemy v2 resource that policies need. */
+export interface AlchemyResource {
+  Type: string;
+  LogicalId: string;
+  Props?: object;
+  RemovalPolicy?: string;
+}
+
+export type GuardResource = RuntimeResourceSpec | AlchemyResource;
+
+/** An Alchemy v2 stack (`yield* Stack`), or a manifest listing resources. */
+export interface GuardStack {
+  name?: string;
+  stage?: string;
+  resources: readonly GuardResource[] | Readonly<Record<string, GuardResource>>;
+}
+
+// Alchemy resources are proxies on which every unknown property reads as an Output,
+// so only own keys say what an object is.
+const isAlchemyResource = (val: object): val is AlchemyResource =>
+  Object.hasOwn(val, "Type") && Object.hasOwn(val, "LogicalId");
+
+function toResourceSpec(resource: GuardResource): RuntimeResourceSpec {
+  if (!isAlchemyResource(resource)) return resource;
+  const { Type, LogicalId, Props, RemovalPolicy } = resource;
+  const { provider, isStateful } = classifyResourceType(Type);
+  const known = lookupResourceCatalog(Type);
+  const kept = RemovalPolicy === "retain" || RemovalPolicy === "protect";
+  return {
+    id: LogicalId,
+    provider,
+    resourceType: known?.resourceType ?? Type.toLowerCase().replaceAll(".", ":"),
+    isStateful: known?.isStateful ?? isStateful,
+    isPublicEntrypoint: known?.isPublicEntrypoint ?? false,
+    properties: { ...Props, ...(kept ? { removalPolicy: RemovalPolicy } : {}) },
+  };
+}
+
+function toPropertyValue(val: unknown, ancestors: readonly object[] = []): PropertyValue {
   if (val === null || val === undefined || typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
     return { kind: "literal", value: val, raw: JSON.stringify(val) };
   }
+  // Functions include Alchemy Outputs, which are unknown until deployment.
+  if (typeof val !== "object" || ancestors.includes(val)) return { kind: "dynamic" };
+  if (isAlchemyResource(val)) {
+    return { kind: "reference", value: val.LogicalId, raw: val.LogicalId };
+  }
+  if ("~effect/Redacted" in val || "@secret" in val || ("_tag" in val && val._tag === "Redacted")) {
+    return { kind: "redacted", isRedacted: true };
+  }
+  const path = [...ancestors, val];
   if (Array.isArray(val)) {
-    return { kind: "array", items: val.map(toPropertyValue), raw: JSON.stringify(val) };
+    const items = val.map((item) => toPropertyValue(item, path));
+    return { kind: "array", items, raw: `[${items.map(rawOf).join(",")}]` };
   }
-  if (typeof val === "object") {
-    const obj = val as Record<string, unknown>;
-    if ("@secret" in obj || "_tag" in obj && obj._tag === "Redacted") {
-      return { kind: "redacted", isRedacted: true };
-    }
-    const properties: Record<string, PropertyValue> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      properties[k] = toPropertyValue(v);
-    }
-    return { kind: "object", properties, raw: JSON.stringify(val) };
+  const properties: Record<string, PropertyValue> = {};
+  for (const [k, v] of Object.entries(val)) {
+    properties[k] = toPropertyValue(v, path);
   }
-  return { kind: "dynamic" };
+  const raw = Object.entries(properties).map(([k, v]) => `${JSON.stringify(k)}:${rawOf(v)}`);
+  return { kind: "object", properties, raw: `{${raw.join(",")}}` };
 }
+
+const rawOf = (prop: PropertyValue): string => prop.raw ?? `"<${prop.kind}>"`;
 
 export interface GuardOptions {
   stage?: string;
@@ -108,7 +154,7 @@ export interface GuardOptions {
 }
 
 export function evaluateRuntimeResources(
-  resources: RuntimeResourceSpec[],
+  inputs: readonly GuardResource[],
   options: GuardOptions = {},
 ): { passed: boolean; findings: Finding[] } {
   const stage = options.stage ?? process.env.ALCHEMY_STAGE ?? "prod";
@@ -116,6 +162,7 @@ export function evaluateRuntimeResources(
     return { passed: true, findings: [] };
   }
 
+  const resources = inputs.map(toResourceSpec);
   const ruleMap = new Map<string, SecurityRule>();
   const selectedPresets = options.presets ?? [presets.all];
   for (const pack of selectedPresets) {
@@ -209,22 +256,29 @@ export function evaluateRuntimeResources(
 
 export const Alchesec = {
   /**
-   * Guards an Alchemy stack / resource manifest before deployment.
+   * Guards an Alchemy v2 stack (`yield* Stack`) or resource manifest before deployment.
    * Throws a tagged PolicyViolationError (Effect-compatible `_tag: "PolicyViolationError"`)
-   * when blocking findings exceed `failOn`.
+   * when blocking findings exceed `failOn`. `stage` defaults to the stack's own stage.
    */
-  guard<T extends { resources?: RuntimeResourceSpec[] }>(
-    stack: T,
-    options: GuardOptions = {},
-  ): T {
-    const resources = stack.resources ?? [];
-    const { passed, findings } = evaluateRuntimeResources(resources, options);
+  guard<T extends GuardStack>(stack: T, options: GuardOptions = {}): T {
+    const { resources } = stack;
+    if (resources === null || typeof resources !== "object") {
+      throw new TypeError(
+        "Alchesec.guard needs a resolved stack with `resources`. Call it inside the stack's Effect, with `yield* Stack` from \"alchemy/Stack\".",
+      );
+    }
+    const stage = options.stage ?? stack.stage ?? process.env.ALCHEMY_STAGE ?? "prod";
+    const { passed, findings } = evaluateRuntimeResources(Object.values(resources), {
+      ...options,
+      stage,
+      stackName: options.stackName ?? stack.name,
+    });
     if (!passed) {
       const threshold = parseSeverity(options.failOn ?? "high", "failOn");
       const blocking = findings.filter(
         (f) => SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER[threshold],
       );
-      throw new PolicyViolationError(blocking, options.stage ?? "prod");
+      throw new PolicyViolationError(blocking, stage);
     }
     return stack;
   },

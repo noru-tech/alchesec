@@ -20,6 +20,8 @@ What `alchesec` does not do, what static analysis cannot prove, and where its ev
 
 - **Encrypted envelopes:** Values wrapped in Alchemy's encrypted ciphertext envelope (`{"__sealed__": "..."}` in v2, `{"@secret": "..."}` in v1, or `ciphertext`+`iv`) are treated as encrypted and not decrypted or inspected. A v2 `{"__redacted__": ...}` value is plaintext and is reported.
 - **Resource types in plans:** `alchemy plan` does not print resource types, so `analyze-plan` looks them up in your source and local `.alchemy/state/`. With a remote state store, a resource already deleted from source has no known type: `ALC-PLAN-001` is critical if its name suggests a data store (`UsersDb`), and medium otherwise.
+- **Deploy-time guardrails:** `Alchesec.guard` sees resources and their props, not bindings, so attack-path and IAM rules need `alchesec scan`. Props computed from other resources are unknown until deployment.
+- **`include` / `exclude`:** `--deep` still reads a handler file that a scanned resource points to, even when the file is excluded. `.gitignore` and `.alchemy/` checks always run.
 - **State vs. source deletions:** A state row counts as deleted only when neither its ID nor an enclosing namespace is still quoted in the scanned source, so a deletion inside a namespace that still exists is not reported by `scan`. Pipe `alchemy plan` into `analyze-plan` for exact results.
 - **Zero-leak output guarantee:** Plaintext credentials detected in `.alchemy/state/*.json` are always masked before rendering in terminal output, SARIF, PR comments, JSON, or Noru evidence bundles.
 

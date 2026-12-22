@@ -46,10 +46,19 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
         if (res.resourceType !== "cloudflare:worker") continue;
         if (!isProdContext(res, graph, config)) continue;
 
-        const hasCustomDomain = Boolean(res.properties.domains || res.properties.routes || res.properties.customDomains);
-        const workersDevProp =
+        const hasCustomDomain = ["domain", "domains", "routes", "customDomains"].some((key) => {
+          const prop = res.properties[key];
+          // Alchemy v2 detaches every custom domain on `domain: null`.
+          return prop && !(prop.kind === "literal" && prop.value == null);
+        });
+        const workersDevConfig =
           res.properties.url ?? res.properties.workersDev ?? res.properties.workers_dev;
-        const workersDev = getBoolProp(res.properties, "url", "workersDev", "workers_dev");
+        // Alchemy v2 also accepts `workersDev: { enabled }`.
+        const workersDevProp = workersDevConfig?.properties?.enabled ?? workersDevConfig;
+        const workersDev =
+          workersDevProp?.kind === "literal" && typeof workersDevProp.value === "boolean"
+            ? workersDevProp.value
+            : undefined;
         if (workersDev === false) continue;
         if (
           workersDevProp &&
@@ -76,7 +85,7 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
             graph,
             "Disable workers.dev subdomain",
             res.alchemyVersion === "v2"
-              ? { workersDev: "false" }
+              ? { workersDev: workersDevConfig?.kind === "object" ? { enabled: "false" } : "false" }
               : { url: "false" },
           ),
         });

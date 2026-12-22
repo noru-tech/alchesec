@@ -6,6 +6,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@alchesec/analyzer-ast": "workspace:*",
+    "@alchesec/analyzer-state": "workspace:*",
     "@alchesec/core": "workspace:*",
     "@alchesec/rules": "workspace:*"
   }

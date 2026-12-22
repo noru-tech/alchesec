@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "@alchesec/core";
-import { runCli } from "../src/index.ts";
+import { parseCliArgs, runCli, runScan } from "../src/index.ts";
 
 // Outside the workspace, so `@alchesec/core` is unresolvable, as it is for npm users.
 let dir: string;
@@ -120,5 +121,90 @@ describe("analyze-plan", () => {
       JSON.stringify({ ignore: [{ ruleId: "ALC-PLAN-001", resourceId: "UsersDb", reason: "Migrated" }] }),
     );
     expect(analyze(DELETE_DB).exitCode).toBe(0);
+  });
+});
+
+const BUCKET = (id: string, props = "{}") =>
+  `import * as Cloudflare from "@alchemy.run/cloudflare";\nexport const r = Cloudflare.R2.Bucket("${id}", ${props});\n`;
+const put = (path: string, content: string) => {
+  mkdirSync(join(dir, path, ".."), { recursive: true });
+  writeFileSync(join(dir, path), content);
+};
+
+describe("include / exclude", () => {
+  const scannedIds = async (config: object) => {
+    put(".alchesecrc.json", JSON.stringify(config));
+    const { result } = await runScan(parseCliArgs(["scan", dir]));
+    return result.graph.resources.map((r) => r.id).sort();
+  };
+
+  test.each([
+    [{}, ["Assets", "Infra", "Legacy"]],
+    [{ exclude: ["legacy"] }, ["Assets", "Infra"]],
+    [{ exclude: ["./legacy/"] }, ["Assets", "Infra"]],
+    [{ exclude: ["**/old.ts"] }, ["Assets", "Infra"]],
+    [{ exclude: ["*.ts"] }, ["Infra", "Legacy"]],
+    [{ include: ["{infra,legacy}/**"] }, ["Infra", "Legacy"]],
+    [{ include: ["infra", "legacy"], exclude: ["legacy/**"] }, ["Infra"]],
+    [{ exclude: ["leg", "legacy/*/x.ts", "infra.ts"] }, ["Assets", "Infra", "Legacy"]],
+  ] as Array<[object, string[]]>)("%j scans %j", async (config, ids) => {
+    put("infra/a/main.ts", BUCKET("Infra"));
+    put("legacy/old.ts", BUCKET("Legacy"));
+    expect(await scannedIds(config)).toEqual(ids);
+  });
+
+  test("excluding every file is an error, not a pass", async () => {
+    put(".alchesecrc.json", JSON.stringify({ include: ["infr/**"] }));
+    expect(await runCli(["scan", dir])).toBe(2);
+    expect(stderr).toContain("leaves none of the 1 source file(s)");
+  });
+
+  test("a resource declared in an excluded file is not a deletion", async () => {
+    put("legacy/old.ts", BUCKET("Legacy"));
+    const row = { fqn: "Legacy", logicalId: "Legacy", resourceType: "Cloudflare.R2.Bucket" };
+    put(".alchemy/state/demo/prod/Legacy.json", JSON.stringify(row));
+    put(".alchesecrc.json", JSON.stringify({ exclude: ["legacy"] }));
+    const { result } = await runScan(parseCliArgs(["scan", dir]));
+    expect(result.graph.planDiff?.changes.map((c) => [c.resourceId, c.action])).toEqual([["Assets", "create"]]);
+  });
+});
+
+describe("diff --base", () => {
+  const git = (...args: string[]) => {
+    const proc = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir });
+    if (proc.status !== 0) throw new Error(String(proc.stderr));
+  };
+  const diff = async (target: string) => {
+    const out = join(dir, "out.json");
+    const code = await runCli(["diff", join(dir, target), "--base", "HEAD", "-f", "json", "-o", out, "--fail-on", "critical"]);
+    const { planDiff } = JSON.parse(readFileSync(out, "utf8"));
+    return [code, planDiff.changes.map((c: { resourceId: string; action: string }) => [c.resourceId, c.action])];
+  };
+
+  beforeEach(() => {
+    put("apps/infra/alchemy.run.ts", BUCKET("Uploads") + 'export const k = Cloudflare.KV.Namespace("Cache", {});\n');
+    // Declares the same identifiers, and has a name git would quote.
+    put("apps/infra/übung/more.ts", BUCKET("More"));
+    put("apps/infra/node_modules/x/index.ts", BUCKET("Vendored"));
+    git("init", "-q");
+    git("add", "-A", "-f");
+    git("commit", "-qm", "base");
+  });
+
+  test.each(["apps/infra", "."])("compares a target of %j with the base", async (target) => {
+    expect(await diff(target)).toEqual([0, []]);
+    put("apps/infra/alchemy.run.ts", BUCKET("Uploads"));
+    put("apps/infra/übung/more.ts", BUCKET("Extra"));
+    expect(await diff(target)).toEqual([1, [["Extra", "create"], ["Cache", "delete"], ["More", "delete"]]]);
+  });
+
+  test("compares a single file", async () => {
+    put("apps/infra/alchemy.run.ts", BUCKET("Uploads"));
+    expect(await diff("apps/infra/alchemy.run.ts")).toEqual([1, [["Cache", "delete"]]]);
+  });
+
+  test("an unknown ref is an error", async () => {
+    expect(await runCli(["diff", dir, "--base", "nope"])).toBe(2);
+    expect(stderr).toContain('Unable to read git ref "nope"');
   });
 });

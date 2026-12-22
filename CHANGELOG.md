@@ -2,6 +2,14 @@
 
 All notable changes to `alchesec` are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **`Alchesec.guard` on Alchemy v2 stacks:** accepts a resolved stack (`yield* Stack`), whose `resources` is a record; previously it crashed. Resource types, removal policies, `Redacted` props, and values unknown until deployment are understood, and the stage defaults to the stack's own. Passing something without `resources` is an error instead of a pass.
+- **`include` / `exclude` config** now take effect (they were ignored) in `scan`, `diff`, `analyze-plan`, and `verify`. Patterns that leave nothing to scan exit with code 2.
+- **`diff --base`** works when the target is a subfolder of the repository; previously every resource looked new. Base files are now analyzed one by one instead of as one merged file, and a bad git ref exits with code 2.
+- **`CF-WKR-001`** recognizes the Alchemy v2 `domain` prop and `workersDev: { enabled }`.
+
 ## [0.4.0] - 2026-12-22
 
 ### Fixed

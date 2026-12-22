@@ -34,7 +34,12 @@ export interface AlchesecConfig {
   stage?: string;
   failOn?: Severity;
   deep?: boolean;
+  /**
+   * Globs, relative to the scanned directory, that limit which source files are scanned
+   * (e.g. `["infra/**"]`). Naming a directory covers everything below it.
+   */
   include?: string[];
+  /** Globs of source files to leave out. Wins over `include`. */
   exclude?: string[];
   rules?: Record<string, RuleOverride>;
   ignore?: IgnoreEntry[];

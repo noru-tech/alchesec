@@ -1,4 +1,4 @@
-import type { AlchemyGraph } from "@alchesec/core";
+import type { AlchemyGraph, PathFilter } from "@alchesec/core";
 import { parseSync } from "oxc-parser";
 import { analyzeSnippetWithParser } from "./ast-core.ts";
 import { enrichGraphDeep } from "./deep-analyzer.ts";
@@ -8,7 +8,7 @@ import {
   extractFileToGraph,
 } from "./oxc-extractor.ts";
 
-export interface AstAnalyzeOptions {
+export interface AstAnalyzeOptions extends PathFilter {
   deep?: boolean;
   stage?: string;
 }
@@ -17,7 +17,7 @@ export function analyzeAlchemyProject(
   rootDir: string,
   options: AstAnalyzeOptions = {},
 ): AlchemyGraph {
-  const graph = analyzeDirectoryFast(rootDir, { stage: options.stage });
+  const graph = analyzeDirectoryFast(rootDir, options);
   if (options.deep) {
     enrichGraphDeep(graph);
   }
@@ -33,4 +33,11 @@ export function analyzeAlchemySnippet(
 
 export { lookupResourceCatalog, RESOURCE_CATALOG } from "./catalog.ts";
 export { enrichGraphDeep } from "./deep-analyzer.ts";
-export { analyzeDirectoryFast, createEmptyGraph, extractFileToGraph } from "./oxc-extractor.ts";
+export {
+  analyzeDirectoryFast,
+  analyzeSources,
+  createEmptyGraph,
+  extractFileToGraph,
+  isDiscoverableSourcePath,
+  type SourceFileInput,
+} from "./oxc-extractor.ts";

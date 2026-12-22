@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import type {
   AlchemyGraph,
@@ -31,11 +32,17 @@ function computeBlastRadius(
   return "low";
 }
 
-/** Whether an ID is still written as a string literal somewhere in the scanned source. */
-function isMentionedInSource(graph: AlchemyGraph, id: string): boolean {
-  return Object.values(graph.fileContents).some((src) =>
+/** Whether an ID is still written as a string literal somewhere in the given sources. */
+function isMentionedInSource(sources: string[], id: string): boolean {
+  return sources.some((src) =>
     ['"', "'", "`"].some((quote) => src.includes(`${quote}${id}${quote}`)),
   );
+}
+
+/** Scanned files plus the ones left out by config: excluding a file does not delete its resources. */
+function projectSources(graph: AlchemyGraph): string[] {
+  const excluded = (graph.filesExcluded ?? []).filter((f) => existsSync(f));
+  return [...Object.values(graph.fileContents), ...excluded.map((f) => readFileSync(f, "utf8"))];
 }
 
 /**
@@ -54,6 +61,7 @@ export function computeStateVsAstDiff(
     (s) => !options.stage || !s.stage || s.stage === options.stage,
   );
   const desiredIds = new Set(graph.resources.map((r) => r.id));
+  const sources = projectSources(graph);
   const stateById = new Map(stateRows.map((s) => [s.id, s]));
 
   const changes: PlanResourceChange[] = [];
@@ -85,7 +93,7 @@ export function computeStateVsAstDiff(
     const idPath = [stateRes.id, ...(stateRes.fqn?.split("/") ?? [])];
     if (
       !seenDeletes.has(key) &&
-      !idPath.some((id) => desiredIds.has(id) || isMentionedInSource(graph, id))
+      !idPath.some((id) => desiredIds.has(id) || isMentionedInSource(sources, id))
     ) {
       seenDeletes.add(key);
       // Alchemy orphans "retain" resources and refuses to delete "protect" ones.

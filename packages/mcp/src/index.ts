@@ -349,6 +349,7 @@ export async function handleMcpRequestAsync(
         ? analyzeAlchemySnippet(String(args.code))
         : (() => {
             const g = analyzeAlchemyProject(projectPath, {
+              ...fileConfig,
               deep: true,
               stage,
             });

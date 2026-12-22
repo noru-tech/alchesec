@@ -91,3 +91,81 @@ describe("@alchesec/policy Effect-compatible guardrails", () => {
     expect(guard("HIGH")).toThrow(PolicyViolationError);
   });
 });
+
+describe("Alchesec.guard on a resolved Alchemy v2 stack", () => {
+  // Mirrors alchemy@2.0.0-beta.88: a resource is a proxy on which any unknown property,
+  // `toJSON` included, reads as an Output (itself a function proxy).
+  const output = (): unknown => new Proxy(() => {}, { get: () => output(), has: () => false });
+  const resource = (Type: string, LogicalId: string, Props: object = {}, RemovalPolicy = "destroy") =>
+    new Proxy(
+      { Type, LogicalId, FQN: LogicalId, Props, RemovalPolicy, Namespace: undefined },
+      { get: (target, key) => (key in target ? Reflect.get(target, key) : output()) },
+    );
+  class Redacted {
+    get ["~effect/Redacted"]() { return {}; }
+    toJSON() { return "<redacted>"; }
+  }
+  const stack = (stage: string, ...resources: ReturnType<typeof resource>[]) => ({
+    name: "demo",
+    stage,
+    resources: Object.fromEntries(resources.map((r) => [r.FQN, r])),
+    bindings: {},
+  });
+  const violations = (...args: Parameters<typeof Alchesec.guard>) => {
+    try {
+      Alchesec.guard(...args);
+      return [];
+    } catch (err) {
+      if (!(err instanceof PolicyViolationError)) throw err;
+      return err.findings.map((f) => `${f.ruleId} ${f.resourceId}`);
+    }
+  };
+
+  test("blocks insecure resources and returns a clean stack unchanged", () => {
+    const bad = stack("prod", resource("Cloudflare.R2.Bucket", "Assets", { publicAccess: true }));
+    expect(violations(bad)).toContain("CF-R2-001 Assets");
+    const good = stack("prod", resource("Cloudflare.Tunnel", "T"));
+    expect(Alchesec.guard(good)).toBe(good);
+  });
+
+  test("honors the removal policy", () => {
+    const db = (policy: string) => stack("prod", resource("Cloudflare.D1Database", "Db", {}, policy));
+    expect(violations(db("destroy"))).toContain("CF-D1-001 Db");
+    expect(violations(db("retain"))).toEqual([]);
+  });
+
+  test("uses the stack's stage unless one is given", () => {
+    const db = resource("Cloudflare.D1Database", "Db");
+    expect(violations(stack("dev", db))).toEqual([]);
+    expect(violations(stack("dev", db), { stage: "prod" })).toContain("CF-D1-001 Db");
+    expect(() => Alchesec.guard(stack("production", db))).toThrow('stage "production"');
+  });
+
+  test("tolerates outputs, resource references, secrets, and cycles in props", () => {
+    const bucket = resource("Cloudflare.R2.Bucket", "Assets");
+    const cyclic: Record<string, unknown> = { big: 1n };
+    cyclic.self = cyclic;
+    const worker = resource("Cloudflare.Worker", "Api", {
+      compatibility: { date: "2026-01-01" },
+      env: { NAME: output(), BUCKET: bucket, API_TOKEN: new Redacted(), cyclic, list: [output(), bucket] },
+    });
+    expect(violations(stack("prod", worker))).toEqual([]);
+  });
+
+  test("custom policies receive the logical ID, type, and props", () => {
+    const seen: unknown[] = [];
+    const spy = definePolicy({
+      id: "ORG-1", severity: "high", title: "t",
+      check: (r, ctx) => void seen.push([r.id, r.provider, r.resourceType, r.properties, ctx]),
+    });
+    const s = stack("prod", resource("AWS.RDS.DBInstance", "Pg", { engine: "postgres" }));
+    violations(s, { presets: [], customPolicies: [spy] });
+    expect(seen).toEqual([
+      ["Pg", "aws", "aws:rds:dbinstance", { engine: "postgres" }, { stage: "prod", stackName: "demo" }],
+    ]);
+  });
+
+  test("rejects a stack that was not resolved instead of passing it", () => {
+    expect(() => Alchesec.guard({} as never)).toThrow("needs a resolved stack");
+  });
+});

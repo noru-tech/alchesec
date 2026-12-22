@@ -88,6 +88,8 @@
       "name": "@alchesec/policy",
       "version": "0.1.0",
       "dependencies": {
+        "@alchesec/analyzer-ast": "workspace:*",
+        "@alchesec/analyzer-state": "workspace:*",
         "@alchesec/core": "workspace:*",
         "@alchesec/rules": "workspace:*",
       },

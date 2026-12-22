@@ -25,6 +25,19 @@ export const RESOURCE_CATALOG: Record<string, ResourceCatalogEntry> = {
     isStateful: true,
     isPublicEntrypoint: false,
   },
+  // Alchemy v2 resource types that differ from their call path
+  "cloudflare.d1database": {
+    provider: "cloudflare",
+    resourceType: "cloudflare:d1:database",
+    isStateful: true,
+    isPublicEntrypoint: false,
+  },
+  "cloudflare.hyperdrive": {
+    provider: "cloudflare",
+    resourceType: "cloudflare:hyperdrive",
+    isStateful: true,
+    isPublicEntrypoint: false,
+  },
   "cloudflare.d1.database": {
     provider: "cloudflare",
     resourceType: "cloudflare:d1:database",
