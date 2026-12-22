@@ -11,6 +11,13 @@ export function formatJson(result: ScanResult): string {
       shouldFail: result.shouldFail,
       summary: result.summary,
       planDiff: result.graph.planDiff,
+      uncoveredResources: (result.graph.uncoveredResources ?? []).map((r) => ({
+        ...r,
+        source: r.source && {
+          ...r.source,
+          filePath: toRelativePath(result.graph.rootDir, r.source.filePath),
+        },
+      })),
       findings: result.findings.map((f) => ({
         ...f,
         span: f.span
@@ -44,6 +51,8 @@ export function formatNoruEvidence(result: ScanResult): string {
       posture: {
         securityScore: result.summary.securityScore,
         resourcesEvaluated: result.graph.resources.length,
+        resourcesNotEvaluated: result.summary.coverage.uncoveredResources,
+        resourceTypesNotEvaluated: result.summary.coverage.uncoveredTypes,
         rulesEvaluated: result.rulesEvaluated.length,
         activeFindings: result.summary.active,
         suppressedFindings: result.summary.suppressed,

@@ -1,4 +1,5 @@
 import type { Finding, ScanResult, Severity } from "@alchesec/core/browser";
+import { describeUncovered } from "./coverage.ts";
 import { toRelativePath } from "./path-util.ts";
 
 export interface PrettyReporterOptions {
@@ -110,6 +111,11 @@ export function formatPretty(
   lines.push(
     `  ${ansi(color, "1", "Posture:")} Security Score ${ansi(color, s.securityScore >= 80 ? "1;32" : s.securityScore >= 50 ? "1;33" : "1;31", `${s.securityScore}/100`)} · SOC 2 ${s.compliance.soc2.scorePercent}% · ISO 27001 ${s.compliance.iso27001.scorePercent}%`,
   );
+
+  const uncovered = describeUncovered(s);
+  if (uncovered) {
+    lines.push(`  ${ansi(color, "1", "Coverage:")} ${ansi(color, "33", uncovered)}`);
+  }
 
   if (s.fixableCount > 0) {
     lines.push(

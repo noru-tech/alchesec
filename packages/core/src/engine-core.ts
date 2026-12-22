@@ -20,6 +20,12 @@ export interface ScanSummary {
   bySeverity: Record<Severity, number>;
   fixableCount: number;
   securityScore: number;
+  /** Resources no rule looked at, because alchesec does not know their type. */
+  coverage: {
+    coveredResources: number;
+    uncoveredResources: number;
+    uncoveredTypes: Array<{ type: string; count: number }>;
+  };
   compliance: {
     soc2: ComplianceSummary;
     iso27001: ComplianceSummary;
@@ -35,6 +41,19 @@ export interface ScanResult {
   summary: ScanSummary;
   durationMs: number;
   shouldFail: boolean;
+}
+
+function buildCoverageSummary(graph: AlchemyGraph): ScanSummary["coverage"] {
+  const uncovered = graph.uncoveredResources ?? [];
+  const counts = new Map<string, number>();
+  for (const { type } of uncovered) counts.set(type, (counts.get(type) ?? 0) + 1);
+  return {
+    coveredResources: graph.resources.length,
+    uncoveredResources: uncovered.length,
+    uncoveredTypes: [...counts]
+      .map(([type, count]) => ({ type, count }))
+      .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
+  };
 }
 
 function buildComplianceSummary(
@@ -238,6 +257,7 @@ export function evaluateRulesWithParser(
       bySeverity,
       fixableCount: activeFindings.filter((f) => Boolean(f.fix)).length,
       securityScore: computeSecurityScore(bySeverity),
+      coverage: buildCoverageSummary(graph),
       compliance: {
         soc2: buildComplianceSummary("soc2", activeRules, activeFindings),
         iso27001: buildComplianceSummary("iso27001", activeRules, activeFindings),

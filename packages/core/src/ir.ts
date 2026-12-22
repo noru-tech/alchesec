@@ -193,6 +193,14 @@ export interface PlanDiffSummary {
   blastRadius: "low" | "medium" | "high" | "critical";
 }
 
+/** A resource in source whose type alchesec does not know, so no rule looked at it. */
+export interface UncoveredResource {
+  id?: string;
+  /** As called, with the canonical provider name: `AWS.EC2.Vpc`. */
+  type: string;
+  source?: SourceSpan;
+}
+
 export interface AlchemyGraph {
   rootDir: string;
   detectedVersion: AlchemyVersion;
@@ -202,6 +210,7 @@ export interface AlchemyGraph {
   filesExcluded?: string[];
   stacks: StackNode[];
   resources: ResourceNode[];
+  uncoveredResources?: UncoveredResource[];
   bindings: BindingEdge[];
   stateContext: StateHygieneContext;
   planDiff?: PlanDiffSummary;

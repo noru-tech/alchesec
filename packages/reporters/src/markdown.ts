@@ -1,4 +1,5 @@
 import type { ScanResult } from "@alchesec/core/browser";
+import { describeUncovered } from "./coverage.ts";
 import { toRelativePath } from "./path-util.ts";
 
 export function formatMarkdownPrComment(result: ScanResult): string {
@@ -22,6 +23,9 @@ export function formatMarkdownPrComment(result: ScanResult): string {
     `| **ISO 27001 Readiness** | ${s.compliance.iso27001.scorePercent}% (${s.compliance.iso27001.controlsPassed.length}/${s.compliance.iso27001.controlsEvaluated} controls) |`,
     `| **Alchemy Stack** | ${result.graph.detectedVersion} · ${result.graph.resources.length} resources · ${result.durationMs}ms |`,
   ];
+
+  const uncovered = describeUncovered(s);
+  if (uncovered) lines.push(`| **Coverage** | ⚠️ ${uncovered} |`);
 
   if (result.graph.planDiff) {
     const d = result.graph.planDiff;

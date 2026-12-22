@@ -163,6 +163,8 @@ interface ImportContext {
   namespaceMap: Map<string, string>;
   /** local named import -> canonical resource path or symbol */
   namedImportMap: Map<string, string>;
+  /** local identifier -> display name, for Alchemy providers alchesec has no catalog for */
+  otherProviders: Map<string, string>;
   detectedVersion: AlchemyVersion;
 }
 
@@ -179,9 +181,53 @@ function mapSourceToProvider(source: string): string | undefined {
   return undefined;
 }
 
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  cloudflare: "Cloudflare",
+  aws: "AWS",
+  gcp: "GCP",
+  docker: "Docker",
+};
+
+/** `@alchemy.run/*` and `alchemy/*` modules that model code or run locally, not cloud resources. */
+const NON_CLOUD_MODULES = new Set(
+  "ai domain drizzle effect-cluster esbuild fs git node-utils ontology opencode os pi rivet sql state test workerd".split(" "),
+);
+
+/** Calls that look like resources but only bind a Worker or function to a platform capability. */
+const BINDING_ONLY_TYPES = new Set([
+  "AWS.Bedrock.LanguageModel",
+  "Cloudflare.AnalyticsEngine.Dataset",
+  "Cloudflare.Browser",
+  "Cloudflare.Email.SendEmail",
+  "Cloudflare.Images.Images",
+  "Cloudflare.RateLimit",
+  "Cloudflare.SqlMigrations",
+  "Cloudflare.WorkerLoader",
+  "Cloudflare.Workers.SecretKey",
+  "GCP.AIPlatform.GenerateContent",
+]);
+
+/**
+ * Names the resource type a call creates when the provider is known but the type is not.
+ * Resources take a string ID first; bindings and helpers take a resource, or are lowercase.
+ */
+function uncoveredResourceType(chain: string, canonical: string, imports: ImportContext): string | undefined {
+  const [root = "", ...path] = chain.split(".");
+  const other = imports.otherProviders.get(root);
+  const [provider = "", ...canonicalPath] = canonical.split(".");
+  const isImported = imports.namespaceMap.has(root) || imports.namedImportMap.has(root);
+  const type = other
+    ? [other, ...path].join(".")
+    : isImported && PROVIDER_DISPLAY_NAMES[provider]
+      ? [PROVIDER_DISPLAY_NAMES[provider], ...canonicalPath].join(".")
+      : undefined;
+  return type && /\.[A-Z]\w*$/.test(type) && !BINDING_ONLY_TYPES.has(type) ? type : undefined;
+}
+
 function extractImports(program: AstNode): ImportContext {
   const namespaceMap = new Map<string, string>();
   const namedImportMap = new Map<string, string>();
+  const otherProviders = new Map<string, string>();
   let sawEffect = false;
   let sawV2Scoped = false;
   let sawV1Named = false;
@@ -193,7 +239,18 @@ function extractImports(program: AstNode): ImportContext {
     if (!isAstNode(srcNode) || typeof srcNode.value !== "string") continue;
     const source = srcNode.value;
     const provider = mapSourceToProvider(source);
-    if (!provider) continue;
+    if (!provider) {
+      // Lowercase subpaths are providers (`alchemy/neon`); PascalCase ones are Alchemy v2 internals.
+      const otherName = /^(?:@alchemy\.run|alchemy)\/([a-z][\w-]*)$/.exec(source)?.[1];
+      if (!otherName || NON_CLOUD_MODULES.has(otherName)) continue;
+      const displayName = otherName.charAt(0).toUpperCase() + otherName.slice(1);
+      for (const spec of Array.isArray(stmt.specifiers) ? stmt.specifiers : []) {
+        if (!isAstNode(spec) || !isAstNode(spec.local)) continue;
+        const imported = isAstNode(spec.imported) ? `.${String(spec.imported.name)}` : "";
+        otherProviders.set(String(spec.local.name), `${displayName}${imported}`);
+      }
+      continue;
+    }
 
     if (provider === "effect") sawEffect = true;
     if (source.startsWith("@alchemy.run/") || /alchemy\/[A-Z]/.test(source)) {
@@ -232,7 +289,7 @@ function extractImports(program: AstNode): ImportContext {
   if (sawV2Scoped || sawEffect) detectedVersion = "v2";
   else if (sawV1Named || namespaceMap.size > 0) detectedVersion = "v1";
 
-  return { namespaceMap, namedImportMap, detectedVersion };
+  return { namespaceMap, namedImportMap, otherProviders, detectedVersion };
 }
 
 function resolveCanonicalCallPath(
@@ -1621,6 +1678,23 @@ export function extractFileToGraphWithParser(
           }
 
           const catalogEntry = lookupResourceCatalog(canonical);
+          const uncoveredType = catalogEntry
+            ? undefined
+            : uncoveredResourceType(rawChain, canonical, imports);
+          if (uncoveredType && isAstNode(args[0])) {
+            const idValue = extractPropertyValue(args[0], evalCtx);
+            const id =
+              idValue.kind === "literal" && typeof idValue.value === "string" ? idValue.value : undefined;
+            const seen = graph.uncoveredResources?.some(
+              (r) =>
+                r.id === id &&
+                r.source?.filePath === callSpan?.filePath &&
+                r.source?.startOffset === callSpan?.startOffset,
+            );
+            if ((id !== undefined || args[0].type === "TemplateLiteral") && !seen) {
+              (graph.uncoveredResources ??= []).push({ id, type: uncoveredType, source: callSpan });
+            }
+          }
           if (catalogEntry) {
             const firstArg = isAstNode(args[0]) ? args[0] : undefined;
             const secondArg = isAstNode(args[1]) ? args[1] : undefined;

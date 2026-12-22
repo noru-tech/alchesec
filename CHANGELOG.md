@@ -4,6 +4,9 @@ All notable changes to `alchesec` are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Coverage notice:** scans now say how many resources were not checked because alchesec has no rules for their type, and which types they are. Shown in the pretty and markdown reports, and included in JSON, Noru evidence, and MCP output. It does not affect the exit code.
+
 ### Fixed
 - **`Alchesec.guard` on Alchemy v2 stacks:** accepts a resolved stack (`yield* Stack`), whose `resources` is a record; previously it crashed. Resource types, removal policies, `Redacted` props, and values unknown until deployment are understood, and the stage defaults to the stack's own. Passing something without `resources` is an error instead of a pass.
 - **`include` / `exclude` config** now take effect (they were ignored) in `scan`, `diff`, `analyze-plan`, and `verify`. Patterns that leave nothing to scan exit with code 2.
