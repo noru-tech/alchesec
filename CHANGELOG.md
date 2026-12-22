@@ -9,6 +9,11 @@ All notable changes to `alchesec` are documented in this file.
 - **`alchesec init`:** the generated config no longer imports the unpublished `@alchesec/core` package. Existing configs that import `defineConfig` from it now load, as do `.ts` configs on Node.js 20.
 - **`--fix` output on current Alchemy v2:** Worker, S3, DynamoDB, Lambda, and Firestore fixes now emit the props `@alchemy.run/*` accepts (e.g. `compatibility: { date }`, `versioning: "Enabled"`, `encryption: { sseAlgorithm }`), and the matching rules recognize those props. On Alchemy v2, `GCP-GCS-001` only fixes `uniformBucketLevelAccess`, because the bucket has no `publicAccessPrevention` prop.
 - **`--fix` edits:** existing properties are updated or merged instead of duplicated, and config passed as a variable is left alone instead of gaining extra call arguments.
+- **`analyze-plan` on Alchemy v2:** parses real `alchemy plan` output (`[Db] delete`, with timestamps, colors, `--detailed`, bindings, and namespaces) and looks up resource types in source and state. Previously no change was recognized, so destructive plans passed. Deletions of resources with no known type are reported as medium.
+- **`analyze-plan` no longer fails open:** input that is not a plan, or that announces more deletes or replaces than could be read, exits with code 2.
+- **Alchemy v2 state files:** reads `resourceType` / `logicalId`, so a removed database is critical instead of medium; reports plaintext `{"__redacted__": ...}` secrets (`ALC-STATE-002`); reads files sealed by `StateEncryption`; and ignores action rows, stack outputs, and other `.alchemy/` JSON when comparing resources.
+- **State vs. source diff:** honors `--stage`, `retain` / `protect` removal policies, and IDs still present in source, so uncataloged resource types are not reported as deleted.
+- **`diff` and `analyze-plan` load `alchesec.config.ts`**, including `ignore`, `failOn`, and `preset`.
 
 ## [0.3.3] - 2026-12-21
 

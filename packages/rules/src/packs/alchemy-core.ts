@@ -248,7 +248,7 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
     id: "ALC-STATE-002",
     title: "Unencrypted secret detected in .alchemy state file",
     description:
-      "Scans .alchemy/state/*.json for sensitive values stored outside Alchemy's encrypted secret envelope.",
+      "Scans .alchemy/state/*.json for sensitive values stored outside Alchemy's encrypted secret envelope, including `Redacted` values, which Alchemy v2 writes in plaintext unless StateEncryption is configured.",
     severity: "critical",
     provider: "alchemy",
     compliance: {
@@ -265,7 +265,7 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
         resourceId: sec.resourceId,
         message: `${sec.reason} at "${sec.keyPath}" in ${sec.stateFile} (preview: ${sec.maskedPreview}).`,
         remediation:
-          "Wrap the secret using `Redacted` / `alchemy.secret()`, enable `StateEncryption`, re-deploy to re-encrypt state, and rotate the exposed credential.",
+          "Provide a `StateEncryption` to the state store (Alchemy v1: wrap the value in `alchemy.secret()`), re-deploy to re-encrypt state, and rotate the exposed credential. `Redacted` alone hides values from logs, not from state.",
         docsUrl: ruleDocsUrl("ALC-STATE-002"),
         compliance: { soc2: ["CC6.1"], iso27001: ["A.8.24"], cwe: ["CWE-312"] },
       }));
@@ -516,7 +516,7 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
     id: "ALC-PLAN-001",
     title: "Destructive plan change on stateful resource",
     description:
-      "Flags plan or state diffs that delete or replace a stateful database or storage bucket.",
+      "Flags plan or state diffs that delete or replace a stateful database or storage bucket. Resources whose type cannot be determined are reported at medium severity.",
     severity: "critical",
     provider: "alchemy",
     compliance: {
@@ -528,14 +528,20 @@ export const ALCHEMY_CORE_RULES: SecurityRule[] = [
       const diff = graph.planDiff;
       if (!diff) return [];
       return diff.changes
-        .filter((c) => c.isStateful && (c.action === "delete" || c.action === "replace"))
+        .filter(
+          (c) =>
+            (c.isStateful || c.typeUnresolved) && (c.action === "delete" || c.action === "replace"),
+        )
         .map((c) => ({
           ruleId: "ALC-PLAN-001",
           title: "Destructive plan change on stateful resource",
-          severity: "critical",
+          // Without a type we cannot tell a database from a Worker: surface it below the default gate.
+          severity: c.isStateful ? "critical" : "medium",
           provider: "alchemy",
           resourceId: c.resourceId,
-          message: `Plan (${diff.source}) schedules destructive "${c.action}" on stateful resource "${c.resourceId}" (${c.resourceType}).`,
+          message: c.isStateful
+            ? `Plan (${diff.source}) schedules destructive "${c.action}" on stateful resource "${c.resourceId}" (${c.resourceType}).`
+            : `Plan (${diff.source}) schedules "${c.action}" on "${c.resourceId}", whose type is not in source or local state. Confirm it holds no data.`,
           remediation:
             "Verify a backup snapshot exists, confirm `RemovalPolicy.Retain` is set if data must survive, and require senior review before deploying.",
           docsUrl: ruleDocsUrl("ALC-PLAN-001"),

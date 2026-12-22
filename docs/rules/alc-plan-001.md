@@ -10,7 +10,7 @@
 
 ## Summary
 
-Flags plan or state diffs that delete or replace a stateful database or storage bucket.
+Flags plan or state diffs that delete or replace a stateful database or storage bucket. Resources whose type cannot be determined are reported at medium severity.
 
 ## Compliance & Security Mappings
 

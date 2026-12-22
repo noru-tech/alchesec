@@ -196,7 +196,7 @@ function executeTool(name: string, args: Record<string, unknown>): unknown {
       const graph = analyzeAlchemyProject(dir, { deep });
       enrichGraphWithState(graph);
       if (graph.stateContext.stateResources.length > 0) {
-        graph.planDiff = computeStateVsAstDiff(graph);
+        graph.planDiff = computeStateVsAstDiff(graph, { stage: args.stage ? String(args.stage) : undefined });
       }
       const res = evaluateRules(graph, ALL_RULES, {
         deep,
