@@ -2,7 +2,7 @@
 
 All notable changes to `alchesec` are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-22
 
 ### Added
 - **Coverage notice:** scans now say how many resources were not checked because alchesec has no rules for their type, and which types they are. Shown in the pretty and markdown reports, and included in JSON, Noru evidence, and MCP output. It does not affect the exit code.
@@ -16,10 +16,6 @@ All notable changes to `alchesec` are documented in this file.
 - **`include` / `exclude` config** now take effect (they were ignored) in `scan`, `diff`, `analyze-plan`, and `verify`. Patterns that leave nothing to scan exit with code 2.
 - **`diff --base`** works when the target is a subfolder of the repository; previously every resource looked new. Base files are now analyzed one by one instead of as one merged file, and a bad git ref exits with code 2.
 - **`CF-WKR-001`** recognizes the Alchemy v2 `domain` prop and `workersDev: { enabled }`.
-
-## [0.4.0] - 2026-12-22
-
-### Fixed
 - **`--fail-on` no longer fails open:** severities are matched case-insensitively, `--fail-on=<severity>` is supported, and an unrecognized or missing severity (CLI flag, config `failOn` / rule `severity`, or `Alchesec.guard`) is an error (CLI exit code 2) instead of silently passing the gate.
 - **`alchesec init`:** the generated config no longer imports the unpublished `@alchesec/core` package. Existing configs that import `defineConfig` from it now load, as do `.ts` configs on Node.js 20.
 - **`--fix` output on current Alchemy v2:** Worker, S3, DynamoDB, Lambda, and Firestore fixes now emit the props `@alchemy.run/*` accepts (e.g. `compatibility: { date }`, `versioning: "Enabled"`, `encryption: { sseAlgorithm }`), and the matching rules recognize those props. On Alchemy v2, `GCP-GCS-001` only fixes `uniformBucketLevelAccess`, because the bucket has no `publicAccessPrevention` prop.
