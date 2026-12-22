@@ -4,15 +4,6 @@ All notable changes to `alchesec` are documented in this file.
 
 ## [0.4.0] - 2026-12-22
 
-### Upgrading
-
-CI that passes on 0.3.x can fail on 0.4.0, because these cases used to pass silently:
-
-- **Unsupported severities** such as `--fail-on none` exit with code 2. Use `critical`, `high`, `medium`, `low`, or `info`.
-- **Plaintext secrets in local Alchemy v2 state** are reported as critical (`ALC-STATE-002`). Configure `StateEncryption` and rotate the exposed values.
-- **Destructive plans** piped into `analyze-plan` are detected, and an empty or failed plan exits with code 2. Accept an intentional deletion with an `ignore` entry for `ALC-PLAN-001`.
-- **`diff` and `analyze-plan`** apply `failOn`, `preset`, and `ignore` from your config file.
-
 ### Fixed
 - **`--fail-on` no longer fails open:** severities are matched case-insensitively, `--fail-on=<severity>` is supported, and an unrecognized or missing severity (CLI flag, config `failOn` / rule `severity`, or `Alchesec.guard`) is an error (CLI exit code 2) instead of silently passing the gate.
 - **`alchesec init`:** the generated config no longer imports the unpublished `@alchesec/core` package. Existing configs that import `defineConfig` from it now load, as do `.ts` configs on Node.js 20.
