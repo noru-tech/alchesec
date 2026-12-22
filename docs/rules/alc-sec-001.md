@@ -29,7 +29,7 @@ Cloudflare.Worker("Api", { env: { STRIPE_SECRET: "sk_live_51Abc..." } })
 ### Hardened
 
 ```ts
-Cloudflare.Worker("Api", { env: { STRIPE_SECRET: Config.redacted("STRIPE_SECRET") } })
+Cloudflare.Worker("Api", { env: { STRIPE_SECRET: Config.Redacted("STRIPE_SECRET") } })
 ```
 
 ## Suppressing an Intentional Exception

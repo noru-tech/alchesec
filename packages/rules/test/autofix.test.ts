@@ -111,3 +111,46 @@ Cloudflare.Worker("W", { compatibility: { flags: ["nodejs_compat"] }, observabil
     expect(remaining).toEqual([]);
   });
 });
+
+describe("autofixes that change several places or depend on the Alchemy version", () => {
+  const reader = (body: string, layer: string) =>
+    `const B = Cloudflare.R2.Bucket("B", {}).pipe(protect()); Cloudflare.Worker("W", { compatibility: { date: "2025-10-01" }, observability: { enabled: true } }, Effect.gen(function* () { ${body} }).pipe(Effect.provide(${layer})));`;
+
+  test("ALC-IAM-001 narrows the binding together with its layer", () => {
+    const body = (name: string) => `const b = yield* Cloudflare.R2.${name}(B); yield* b.get("x");`;
+    const { code, remaining } = fix(reader(body("ReadWriteBucket"), "Cloudflare.R2.ReadWriteBucketBinding"));
+    expect(code).toBe(reader(body("ReadBucket"), "Cloudflare.R2.ReadBucketBinding"));
+    expect(remaining).not.toContain("ALC-IAM-001");
+  });
+
+  test("ALC-IAM-001 is not fixed when another binding shares the layer", () => {
+    const shared = reader(
+      `const b = yield* Cloudflare.R2.ReadWriteBucket(B); yield* b.get("x"); const c = yield* Cloudflare.R2.ReadWriteBucket(C); yield* c.put("x", "y");`,
+      "Cloudflare.R2.ReadWriteBucketBinding",
+    );
+    expect(fix(shared)).toMatchObject({ code: shared, remaining: expect.arrayContaining(["ALC-IAM-001"]) });
+  });
+
+  test("two fixes that each add an import are both applied", () => {
+    const code = `import * as Cloudflare from "@alchemy.run/cloudflare";
+export const Db = Cloudflare.D1.Database("Db", {});
+export const W = Cloudflare.Worker("W", { env: { API_TOKEN: process.env.API_TOKEN } });
+`;
+    const { graph, result } = scan(code);
+    const { appliedFiles } = applyAutofixes(result.activeFindings, graph.fileContents, { dryRun: true, includeUnsafe: true });
+    const after = appliedFiles[0]?.after ?? "";
+    expect(after).toContain('import { protect } from "alchemy/RemovalPolicy";\n');
+    expect(after).toContain('import * as Config from "effect/Config";\n');
+    expect(after).toContain('API_TOKEN: Config.Redacted("API_TOKEN")');
+    expect(scan(after).result.activeFindings.map((f) => f.ruleId)).not.toContain("ALC-SEC-002");
+  });
+
+  test("Alchemy v1 resources are protected with delete: false", () => {
+    const v1 = 'import { D1Database } from "alchemy/cloudflare";\n';
+    expect(fix(`await D1Database("db", { delete: true });`, v1)).toEqual({
+      code: `await D1Database("db", { delete: false });`,
+      remaining: [],
+    });
+    expect(fix(`await Bucket("b", {});`, 'import { Bucket } from "alchemy/aws";\n').code).not.toContain("delete");
+  });
+});

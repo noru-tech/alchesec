@@ -97,6 +97,10 @@ export function hasDeletionOrRetentionProtection(resource: ResourceNode): boolea
   if (removalPolicy === "retain" || removalPolicy === "protect") {
     return true;
   }
+  // Alchemy v1: `delete: false` keeps the cloud resource when it leaves the stack.
+  if (resource.alchemyVersion !== "v2" && getBoolProp(resource.properties, "delete") === false) {
+    return true;
+  }
   return (
     getBoolProp(
       resource.properties,
@@ -112,20 +116,20 @@ export function hasDeletionOrRetentionProtection(resource: ResourceNode): boolea
 /**
  * Builds an Alchemy version-aware deletion/retention protection autofix:
  * - Alchemy v2: appends `.pipe(protect())` (reusing existing `alchemy/RemovalPolicy` import or adding one)
- * - Alchemy v1/unknown: inserts the provided config property snippet
+ * - Alchemy v1/unknown: sets `delete: false`, which only Cloudflare resources support
  */
 export function buildRemovalPolicyFix(
   resource: ResourceNode,
   graph: AlchemyGraph,
-  v1Description: string,
-  v1PropertySnippet: string,
 ): FindingFix | undefined {
   if (getBoolProp(resource.properties, "forceDestroy") === true) {
     return undefined;
   }
 
   if (resource.alchemyVersion !== "v2") {
-    return buildInsertPropertyFix(resource, graph, v1Description, v1PropertySnippet, true);
+    return resource.provider === "cloudflare"
+      ? buildSetPropertiesFix(resource, graph, "Set delete: false", { delete: "false" })
+      : undefined;
   }
 
   const callSpan = resource.callSpan;
@@ -163,23 +167,95 @@ export function buildRemovalPolicyFix(
   ];
 
   if (needsImport) {
-    let importOffset = 0;
-    if (src.startsWith("#!")) {
-      const nl = src.indexOf("\n");
-      importOffset = nl === -1 ? src.length : nl + 1;
-    }
-    edits.unshift({
-      filePath: callSpan.filePath,
-      startOffset: importOffset,
-      endOffset: importOffset,
-      replacement: 'import { protect } from "alchemy/RemovalPolicy";\n',
-    });
+    edits.unshift(
+      insertImport(callSpan.filePath, src, 'import { protect } from "alchemy/RemovalPolicy";'),
+    );
   }
 
   return {
     description: `Protect resource with .pipe(${pipeCall})`,
     safe: true,
     edits,
+  };
+}
+
+function insertImport(filePath: string, src: string, statement: string): TextEdit {
+  let offset = 0;
+  if (src.startsWith("#!")) {
+    const nl = src.indexOf("\n");
+    offset = nl === -1 ? src.length : nl + 1;
+  }
+  return { filePath, startOffset: offset, endOffset: offset, replacement: `${statement}\n` };
+}
+
+/**
+ * Replaces a `process.env.X` prop with a redacted value. Only where the replacement is known to
+ * type-check: `env` on Alchemy v2, and `bindings` on v1, whose `env` accepts plain strings only.
+ */
+export function buildRedactEnvFix(
+  resource: ResourceNode,
+  graph: AlchemyGraph,
+  envName: string,
+  path: string[],
+  value: PropertyValue,
+): FindingFix | undefined {
+  const { span, raw } = value;
+  const src = span && graph.fileContents[span.filePath];
+  if (!src || !raw) return undefined;
+  const edit = {
+    filePath: span.filePath,
+    startOffset: span.startOffset,
+    endOffset: span.endOffset,
+  };
+
+  if (resource.alchemyVersion !== "v2") {
+    if (path[0] !== "bindings" || !/^import\s+alchemy\b/m.test(src)) return undefined;
+    return {
+      description: `Wrap ${raw} with alchemy.secret(...)`,
+      safe: false,
+      edits: [{ ...edit, replacement: `alchemy.secret(${raw})` }],
+    };
+  }
+
+  if (path[0] !== "env") return undefined;
+  const hasConfig =
+    /^import\s+(?:\*\s*as\s+Config\s+from\s*["']effect\/Config["']|\{[^}]*\bConfig\b(?!\s+as\b)[^}]*\}\s*from\s*["']effect["'])/m.test(src);
+  // Some other `Config` is in scope, so importing Effect's could conflict.
+  if (!hasConfig && /\bConfig\b/.test(src)) return undefined;
+  const edits = [{ ...edit, replacement: `Config.Redacted("${envName}")` }];
+  if (!hasConfig) {
+    edits.unshift(insertImport(span.filePath, src, 'import * as Config from "effect/Config";'));
+  }
+  return { description: `Replace ${raw} with Config.Redacted("${envName}")`, safe: false, edits };
+}
+
+/**
+ * Narrows `Provider.ReadWriteX(resource)` and its layer (`ReadWriteXBinding`, `...Http`, or
+ * `...Local`) to their `ReadX` counterparts. Both must change together, so there is no fix
+ * unless the file has exactly one of each.
+ */
+export function buildReadOnlyBindingFix(
+  graph: AlchemyGraph,
+  filePath: string,
+  bindingSymbol: string,
+): FindingFix | undefined {
+  const target = /\bReadWrite([A-Z]\w*?)(?:Binding|Http|Local)?$/.exec(bindingSymbol)?.[1];
+  const src = graph.fileContents[filePath];
+  if (!target || !src) return undefined;
+  const uses = [...src.matchAll(/(?<=\.)ReadWrite([A-Z]\w*?)(Binding|Http|Local)?\b/g)].filter(
+    (m) => m[1] === target,
+  );
+  const layers = uses.filter((m) => m[2]);
+  if (uses.length !== 2 || layers.length !== 1) return undefined;
+  return {
+    description: `Narrow ReadWrite${target} to Read${target}`,
+    safe: true,
+    edits: uses.map((m) => ({
+      filePath,
+      startOffset: m.index,
+      endOffset: m.index + "ReadWrite".length,
+      replacement: "Read",
+    })),
   };
 }
 

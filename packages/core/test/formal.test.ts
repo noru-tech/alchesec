@@ -163,7 +163,7 @@ export default Alchemy.Stack(
         },
       },
       Effect.gen(function* () {
-        const bucket = yield* Cloudflare.R2.ReadOnlyBucket(Uploads);
+        const bucket = yield* Cloudflare.R2.ReadBucket(Uploads);
         return {
           fetch: Effect.gen(function* () {
             const session = yield* verifyJwt(request);
@@ -171,7 +171,7 @@ export default Alchemy.Stack(
             return new Response(obj ? "ok" : "missing");
           }),
         };
-      }).pipe(Effect.provide(Cloudflare.R2.ReadOnlyBucketBinding)),
+      }).pipe(Effect.provide(Cloudflare.R2.ReadBucketBinding)),
     );
     return { url: api.url };
   }),
@@ -385,14 +385,14 @@ export default Alchemy.Stack(
       "PublicApi",
       { domains: ["api.example.com"] },
       Effect.gen(function* () {
-        const vault = yield* Cloudflare.R2.ReadOnlyBucket(Vault);
+        const vault = yield* Cloudflare.R2.ReadBucket(Vault);
         return {
           fetch: Effect.gen(function* () {
             const obj = yield* vault.get("item.json");
             return new Response(obj ? "ok" : "none");
           }),
         };
-      }).pipe(Effect.provide(Cloudflare.R2.ReadOnlyBucketBinding)),
+      }).pipe(Effect.provide(Cloudflare.R2.ReadBucketBinding)),
     );
     return { url: api.url };
   }),

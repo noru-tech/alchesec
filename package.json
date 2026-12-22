@@ -17,6 +17,7 @@
     "docs:generate": "bun scripts/generate-docs.ts",
     "docs:check": "bun scripts/generate-docs.ts --check",
     "verify:specs": "bun scripts/verify-specs.ts",
+    "verify:autofixes": "bun scripts/verify-autofixes.ts",
     "new-rule": "bun scripts/new-rule.ts"
   },
   "devDependencies": {

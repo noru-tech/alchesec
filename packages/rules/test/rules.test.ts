@@ -84,7 +84,7 @@ export default Alchemy.Stack(
         env: { STRIPE_SECRET_KEY: Config.redacted("STRIPE_SECRET_KEY") },
       },
       Effect.gen(function* () {
-        const bucket = yield* Cloudflare.R2.ReadOnlyBucket(Uploads);
+        const bucket = yield* Cloudflare.R2.ReadBucket(Uploads);
         return {
           fetch: Effect.gen(function* () {
             yield* requireAuth();
@@ -92,7 +92,7 @@ export default Alchemy.Stack(
             return new Response(obj ? "ok" : "missing");
           }),
         };
-      }).pipe(Effect.provide(Cloudflare.R2.ReadOnlyBucketBinding)),
+      }).pipe(Effect.provide(Cloudflare.R2.ReadBucketBinding)),
     );
     return { api };
   }),
@@ -196,7 +196,7 @@ import * as Effect from "effect/Effect";
 export const Db = Cloudflare.D1.Database("UsersDb", { removalPolicy: "retain" });
 export const Bucket = Cloudflare.R2.Bucket("Docs", { removalPolicy: "retain" });
 export const Api = Cloudflare.Worker("Api", {}, Effect.gen(function* () {
-  const b = yield* Cloudflare.R2.ReadOnlyBucket(Bucket);
+  const b = yield* Cloudflare.R2.ReadBucket(Bucket);
   return b.get("a");
 }));
 `);

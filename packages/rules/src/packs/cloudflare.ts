@@ -296,16 +296,11 @@ export const CLOUDFLARE_RULES: SecurityRule[] = [
           remediation:
             res.alchemyVersion === "v2"
               ? 'Pipe `.pipe(protect())` or `.pipe(retain())` from `alchemy/RemovalPolicy` and ensure Time Travel / scheduled exports are enabled.'
-              : 'Set `deletionProtection: true` (and/or `removalPolicy: "retain"`) and ensure Time Travel / scheduled exports are enabled.',
+              : 'Set `delete: false` on the database and ensure Time Travel / scheduled exports are enabled.',
           docsUrl: ruleDocsUrl("CF-D1-001"),
           compliance: { soc2: ["A1.2"], iso27001: ["A.8.13"], cwe: ["CWE-404"] },
           span: res.source,
-          fix: buildRemovalPolicyFix(
-            res,
-            graph,
-            "Enable deletionProtection: true",
-            "deletionProtection: true",
-          ),
+          fix: buildRemovalPolicyFix(res, graph),
         });
       }
       return findings;

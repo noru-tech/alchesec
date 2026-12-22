@@ -356,6 +356,8 @@ export function computeAutofixesInMemory(
         const currTrimmed = replacement.trimEnd();
         if (
           currTrimmed.length > 0 &&
+          // Whole lines, such as added imports, are not list items.
+          !replacement.endsWith("\n") &&
           !currTrimmed.endsWith(",") &&
           nextSlice.length > 0 &&
           !nextSlice.startsWith(",") &&

@@ -588,7 +588,7 @@ export function synthesizeAttackPathModel(
       description:
         "Checks whether an unauthenticated actor can reach a write, read-write, or admin binding to tamper with stateful data.",
       remediation:
-        "Replace ReadWrite/Admin bindings with ReadOnly equivalents where writes are unneeded, and enforce authentication before write paths.",
+        "Replace ReadWrite/Admin bindings with Read equivalents where writes are unneeded, and enforce authentication before write paths.",
       compliance: { soc2: ["CC6.3"], iso27001: ["A.8.2"], cwe: ["CWE-250", "CWE-732"] },
     };
   }
@@ -617,7 +617,7 @@ export function synthesizeAttackPathModel(
       description:
         "Checks whether a compromised public entrypoint can expose hardcoded or unencrypted secrets.",
       remediation:
-        'Wrap all secrets with Config.redacted("VAR_NAME") (Alchemy v2) or alchemy.secret(process.env.VAR_NAME) (Alchemy v1), and enforce auth guards on public entrypoints.',
+        'Wrap all secrets with Config.Redacted("VAR_NAME") (Alchemy v2) or alchemy.secret(process.env.VAR_NAME) (Alchemy v1), and enforce auth guards on public entrypoints.',
       compliance: { soc2: ["CC6.1"], iso27001: ["A.8.24"], cwe: ["CWE-798"] },
     };
   }

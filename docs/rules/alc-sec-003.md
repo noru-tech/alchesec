@@ -29,7 +29,7 @@ password: process.env.ALCHEMY_PASSWORD ?? "super-secret-fallback"
 ### Hardened
 
 ```ts
-password: Config.redacted("ALCHEMY_PASSWORD")
+password: Config.Redacted("ALCHEMY_PASSWORD")
 ```
 
 ## Suppressing an Intentional Exception

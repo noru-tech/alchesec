@@ -5,6 +5,10 @@ All notable changes to `alchesec` are documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **`--fix` for `ALC-IAM-001`** wrote binding names that do not exist (`ReadOnlyBucket`). It now narrows both the binding and its layer to `ReadBucket` / `ReadBucketBinding`, and leaves files with several such bindings to you.
+- **`--fix` for `ALC-RES-001` and `CF-D1-001` on Alchemy v1** wrote unsupported props. It now sets `delete: false`, which the rules also accept as protection.
+- **`--fix --unsafe-fixes` for `ALC-SEC-002`** writes `Config.Redacted(...)` with its import on Alchemy v2 (it wrote `Config.redacted`, which Effect 4 does not have). On v1 it only edits `bindings`, because `env` does not accept secrets.
+- **`--fix` with several fixes that each add an import** no longer discards every fix in the file.
 - **`Alchesec.guard` on Alchemy v2 stacks:** accepts a resolved stack (`yield* Stack`), whose `resources` is a record; previously it crashed. Resource types, removal policies, `Redacted` props, and values unknown until deployment are understood, and the stage defaults to the stack's own. Passing something without `resources` is an error instead of a pass.
 - **`include` / `exclude` config** now take effect (they were ignored) in `scan`, `diff`, `analyze-plan`, and `verify`. Patterns that leave nothing to scan exit with code 2.
 - **`diff --base`** works when the target is a subfolder of the repository; previously every resource looked new. Base files are now analyzed one by one instead of as one merged file, and a bad git ref exits with code 2.

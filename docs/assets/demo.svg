@@ -35,7 +35,7 @@
   <text x="102" y="174" class="mono" fill="#d0d6e0">STRIPE_SECRET_KEY: "hardcoded_prod_secret_value_do_not_commit",</text>
   <text x="46" y="192" class="mono" fill="#5e646e">     |</text>
   <text x="254" y="192" class="mono" fill="#e5484d">^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</text>
-  <text x="46" y="212" class="mono" fill="#8a8f98">fix: Wrap with Config.redacted("STRIPE_SECRET_KEY")</text>
+  <text x="46" y="212" class="mono" fill="#8a8f98">fix: Wrap with Config.Redacted("STRIPE_SECRET_KEY")</text>
 
   <!-- Finding 2 -->
   <circle cx="32" cy="246" r="4" fill="#e5933a"/>
@@ -49,7 +49,7 @@
   <text x="102" y="292" class="mono" fill="#d0d6e0">}).pipe(Effect.provide(Cloudflare.R2.ReadWriteBucketBinding)),</text>
   <text x="46" y="310" class="mono" fill="#5e646e">     |</text>
   <text x="286" y="310" class="mono" fill="#e5933a">^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</text>
-  <text x="46" y="330" class="mono" fill="#8a8f98">fix: Narrow to Cloudflare.R2.ReadOnlyBucketBinding</text>
+  <text x="46" y="330" class="mono" fill="#8a8f98">fix: Narrow to Cloudflare.R2.ReadBucketBinding</text>
 
   <!-- Finding 3 -->
   <circle cx="32" cy="364" r="4" fill="#e5933a"/>

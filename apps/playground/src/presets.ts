@@ -196,7 +196,7 @@ export default Alchemy.Stack(
         compatibilityDate: "2025-10-01",
         observability: { enabled: true },
         env: {
-          STRIPE_SECRET_KEY: Config.redacted("STRIPE_SECRET_KEY"),
+          STRIPE_SECRET_KEY: Config.Redacted("STRIPE_SECRET_KEY"),
         },
       },
       Effect.gen(function* () {
